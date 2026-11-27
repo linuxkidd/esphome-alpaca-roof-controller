@@ -1,8 +1,12 @@
 """ASCOM Alpaca Dome (roll-off roof) server for ESPHome.
 
 Runs a dedicated ESP-IDF HTTP server (default port 11111) implementing the
-Alpaca Management API and the IDomeV3 interface (shutter only), plus the
-Alpaca UDP discovery responder on port 32227.
+Alpaca Management API, Dome #0 (IDomeV3, shutter only), ObservingConditions #0
+and SafetyMonitor #0, plus the Alpaca UDP discovery responder on port 32227.
+
+Weather parameters and safety rules are configured at runtime from the setup
+web page (http://<ip>:<port>/setup), stored in NVS, fed from MQTT, and
+published to Home Assistant through MQTT discovery.
 
 The shutter maps onto a single ESPHome cover (e.g. a combined roof + flap
 sequence). All motion is delegated to that cover, so every interlock defined
@@ -19,7 +23,8 @@ from esphome.components.esp32 import include_builtin_idf_component
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_PORT
 
-DEPENDENCIES = ["network"]
+DEPENDENCIES = ["network", "mqtt"]
+AUTO_LOAD = ["json"]
 
 CONF_DISCOVERY = "discovery"
 CONF_COVER = "cover"
@@ -28,6 +33,7 @@ CONF_SAFE_SENSOR = "safe_sensor"
 CONF_FAULT_SENSOR = "fault_sensor"
 CONF_DEVICE_NAME = "device_name"
 CONF_LOCATION = "location"
+CONF_SETUP_PASSWORD = "setup_password"
 
 alpaca_dome_ns = cg.esphome_ns.namespace("alpaca_dome")
 AlpacaDome = alpaca_dome_ns.class_("AlpacaDome", cg.Component)
@@ -55,6 +61,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_FAULT_SENSOR): cv.use_id(binary_sensor.BinarySensor),
             cv.Optional(CONF_DEVICE_NAME, default="Roll-Off Roof"): cv.string,
             cv.Optional(CONF_LOCATION, default=""): cv.string,
+            cv.Optional(CONF_SETUP_PASSWORD, default=""): cv.string,
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on_esp32,
@@ -70,6 +77,7 @@ async def to_code(config):
     cg.add(var.set_discovery(config[CONF_DISCOVERY]))
     cg.add(var.set_device_name(config[CONF_DEVICE_NAME]))
     cg.add(var.set_location(config[CONF_LOCATION]))
+    cg.add(var.set_setup_password(config[CONF_SETUP_PASSWORD]))
 
     cg.add(var.set_cover(await cg.get_variable(config[CONF_COVER])))
     if CONF_MAINTENANCE_SWITCH in config:

@@ -4,6 +4,7 @@
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/cover/cover.h"
 #include "esphome/components/switch/switch.h"
+#include "weather_safety.h"
 
 #include <esp_http_server.h>
 
@@ -26,6 +27,9 @@ enum ShutterState : int {
 
 enum class Command : uint8_t { OPEN, CLOSE, STOP };
 
+// Alpaca devices served by this component (each is device number 0 of its type)
+enum DeviceIndex : int { DEV_DOME = 0, DEV_OC = 1, DEV_SM = 2 };
+
 using Params = std::vector<std::pair<std::string, std::string>>;  // lower-cased key, decoded value
 
 class AlpacaDome : public Component {
@@ -43,13 +47,25 @@ class AlpacaDome : public Component {
   void set_maintenance_switch(switch_::Switch *s) { this->maintenance_switch_ = s; }
   void set_safe_sensor(binary_sensor::BinarySensor *s) { this->safe_sensor_ = s; }
   void set_fault_sensor(binary_sensor::BinarySensor *s) { this->fault_sensor_ = s; }
+  void set_setup_password(const std::string &pw) { this->setup_password_ = pw; }
+
+  /// Result of the runtime-configured safety rules (also the Alpaca SafetyMonitor IsSafe).
+  bool is_safe() const { return this->weather_.is_safe(); }
 
  protected:
   // --- HTTP (runs on the httpd task, NOT the ESPHome main loop) ---
   static esp_err_t http_handler_(httpd_req_t *req);
   esp_err_t handle_request_(httpd_req_t *req);
+  esp_err_t handle_common_(httpd_req_t *req, int dev, bool is_put, const std::string &method, const Params &params,
+                           uint32_t ctid, bool &handled);
   esp_err_t handle_dome_(httpd_req_t *req, bool is_put, const std::string &method, const Params &params,
                          uint32_t ctid);
+  esp_err_t handle_oc_(httpd_req_t *req, bool is_put, const std::string &method, const Params &params,
+                       uint32_t ctid);
+  esp_err_t handle_sm_(httpd_req_t *req, bool is_put, const std::string &method, const Params &params,
+                       uint32_t ctid);
+  bool check_auth_(httpd_req_t *req);
+  std::string device_label_(int dev) const;
   esp_err_t handle_management_(httpd_req_t *req, const std::string &path, uint32_t ctid);
   esp_err_t send_alpaca_(httpd_req_t *req, uint32_t ctid, const std::string &value_json, int error_number = 0,
                          const std::string &error_message = "");
@@ -66,7 +82,9 @@ class AlpacaDome : public Component {
   bool discovery_{true};
   std::string device_name_;
   std::string location_;
-  std::string unique_id_;
+  std::string unique_id_;  // MAC hex; each device prefixes its own type
+  std::string setup_password_;
+  WeatherSafety weather_;
   cover::Cover *cover_{nullptr};
   switch_::Switch *maintenance_switch_{nullptr};
   binary_sensor::BinarySensor *safe_sensor_{nullptr};
@@ -87,7 +105,7 @@ class AlpacaDome : public Component {
   std::atomic<int> pending_state_{-1};
   std::atomic<uint32_t> pending_until_{0};
 
-  std::atomic<bool> connected_{false};
+  std::atomic<bool> connected_[3]{};
   std::atomic<uint32_t> server_transaction_id_{0};
 };
 

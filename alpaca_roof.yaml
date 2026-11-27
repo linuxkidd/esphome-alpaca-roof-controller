@@ -11,9 +11,6 @@ substitutions:
   # ~0.9 s high-pitched alternating "warble" played at the start of pre_move_delay
   move_alert_tune: "roof_alert:d=16,o=7,b=200:e,c,e,c,e,c,p,e,c,e,c,e"
 
-  # Safety monitor: treat as UNSAFE if no safety/issafe message arrives for this many seconds
-  safety_timeout_s: "120"
-
   # East-wall flap: linear actuator, hall-effect feedback pulses on DI8
   flap_inches_per_pulse: "0.007046"
   flap_full_travel_pulses: "1703"     # 12.0 in / 0.007046 in per pulse
@@ -44,6 +41,12 @@ substitutions:
 #   "Roof and Flap" (Alpaca Dome #0): open = roof fully open, then flap open;
 #                                     close = flap close (extend), then roof close.
 #   "Roof":  rolling roof only.        "Flap": flap only (with position).
+#
+# Weather & safety (Alpaca ObservingConditions #0 / SafetyMonitor #0)
+#   Parameters (MQTT sources, conversions, calibration, median/min/max) and safety rules
+#   (set points, grace periods) are configured at runtime at http://<device-ip>:11111/setup
+#   and published to Home Assistant through MQTT discovery. The roof's safety logic below
+#   ("safe" / "unsafe") follows this internal safety monitor.
 #
 # Roof / flap interlock (the flap is mechanically locked until the roof is ~10 in open)
 #   * The flap may only OPEN (retract) when the roof is open far enough ("Flap Clearance":
@@ -134,14 +137,11 @@ ethernet:
   interrupt_pin: GPIO12
 
 globals:
-  # 1 = safe, 0 = unsafe. Boots as safe; goes unsafe if updates stop (see safety_timeout_s).
+  # 1 = safe, 0 = unsafe. Mirrors the internal safety monitor (alpaca_dome weather/safety rules),
+  # synced every second by the interval below.
   - id: global_is_safe
     type: int
     initial_value: '1'
-  # millis() of the last valid safety/issafe message
-  - id: last_safety_ms
-    type: uint32_t
-    initial_value: '0'
   # Travel watchdog fault: 0 = none, 1 = open timed out, 2 = close timed out
   - id: travel_fault
     type: int
@@ -222,9 +222,15 @@ text_sensor:
 web_server:
   port: 80
 
-# ASCOM Alpaca Dome (roll-off roof) server + UDP discovery
+# ASCOM Alpaca server (port 11111) + UDP discovery:
+#   Dome #0                - the combined roof + flap sequence
+#   ObservingConditions #0 - weather parameters from MQTT
+#   SafetyMonitor #0       - safety rules on those parameters (also drives the roof's safety logic)
+# Weather parameters and safety rules are configured at runtime: http://<device-ip>:11111/setup
 alpaca_dome:
+  id: alpaca
   port: 11111
+  setup_password: !secret alpaca_setup_password   # protects the weather/safety configuration page
   device_name: ${device_friendly}
   cover: roof_all               # the combined roof + flap sequence
   maintenance_switch: maintenance_mode
@@ -268,39 +274,22 @@ mqtt:
   broker: ${mqtt_broker}
   # username: "your_username"
   # password: "your_password"
-  on_json_message:
-    - topic: safety/issafe
-      then:
-        - lambda: |-
-            // Accept {"issafe": true|false|0|1} or {"issafe": {"issafe": true|false|0|1}}
-            JsonVariantConst outer = x["issafe"];
-            JsonVariantConst v = outer.is<JsonObjectConst>() ? outer["issafe"] : outer;
-            int safe_val;
-            if (v.is<bool>()) {
-              safe_val = v.as<bool>() ? 1 : 0;
-            } else if (v.is<int>()) {
-              safe_val = v.as<int>() != 0 ? 1 : 0;
-            } else {
-              ESP_LOGW("safety", "Ignoring malformed safety/issafe payload");
-              return;
-            }
-            if (safe_val != id(global_is_safe)) {
-              ESP_LOGI("safety", "Safety monitor now reports %s", safe_val ? "SAFE" : "UNSAFE");
-            }
-            id(global_is_safe) = safe_val;
-            id(last_safety_ms) = millis();
-            id(enforce_safety).execute();
 
 interval:
   - interval: 15s
     then:
-      - lambda: |-
-          if (id(global_is_safe) != 0 &&
-              millis() - id(last_safety_ms) > ${safety_timeout_s} * 1000UL) {
-            ESP_LOGW("safety", "No safety/issafe update for %s s: treating as UNSAFE", "${safety_timeout_s}");
-            id(global_is_safe) = 0;
-          }
       - script.execute: enforce_safety
+
+  # Follow the internal safety monitor (runtime-configured rules on MQTT weather data).
+  - interval: 1s
+    then:
+      - lambda: |-
+          const int s = id(alpaca).is_safe() ? 1 : 0;
+          if (s != id(global_is_safe)) {
+            ESP_LOGI("safety", "Safety monitor now reports %s", s ? "SAFE" : "UNSAFE");
+            id(global_is_safe) = s;
+            id(enforce_safety).execute();
+          }
 
   # Flap move supervision: detect "no longer moving" and partial-move targets.
   - interval: 100ms

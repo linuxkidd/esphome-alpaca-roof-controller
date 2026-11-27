@@ -7,9 +7,12 @@ ESPHome firmware for a roll-off-roof observatory, running on a **Waveshare ESP32
 - an **east-wall flap** cut into the roof's end wall, driven by a linear actuator with
   hall-effect position feedback, so the roof can move whatever position the equipment is in.
 
-It integrates with **Home Assistant** (native API), **MQTT**, and **ASCOM Alpaca** (a Dome device
-with shutter control, plus discovery), so imaging software such as N.I.N.A. can open and close
-the observatory directly.
+It integrates with **Home Assistant** (native API plus MQTT discovery), **MQTT**, and **ASCOM
+Alpaca** (Dome, ObservingConditions and SafetyMonitor devices, plus discovery), so imaging software
+such as N.I.N.A. can open and close the observatory and read its weather and safety state directly.
+
+Weather parameters and safety rules are **configured at runtime from a web page**: no reflashing
+needed to add a sensor or change a set point.
 
 > **Safety notice.** This firmware moves heavy machinery unattended. Every interlock here is a
 > software backstop, not a substitute for hardware protection: keep independent hardware limit
@@ -81,6 +84,9 @@ Buzzer (movement alert), WS2812 RGB LED, PCF85063 RTC (synced from Home Assistan
 | Binary: Flap Clearance Fault | DI4 disagrees with the roof limits (only when DI4 is installed) |
 | Binary: Roof and Flap Sequence Failed | The last combined open/close didn't reach its target |
 
+The runtime-configured weather parameters and safety rules are added to Home Assistant through
+**MQTT discovery** (see [Weather & safety](#weather--safety)).
+
 ---
 
 ## How it behaves
@@ -122,14 +128,11 @@ Buzzer (movement alert), WS2812 RGB LED, PCF85063 RTC (synced from Home Assistan
 The position estimate is saved across reboots and recalibrated at the ends: 0 at full
 retraction, and full travel at full extension while the flap has clearance.
 
-### Safety monitor (MQTT)
+### Safety
 
-The controller subscribes to `safety/issafe` and accepts `{"issafe": true}`, `{"issafe": 1}`, or
-`{"issafe": {"issafe": true}}`. Malformed payloads are ignored.
-
-- **Unsafe** → the full close sequence runs (unless Maintenance Mode is on).
-- **No message for `safety_timeout_s` (120 s)** → treated as unsafe. The controller boots as safe,
-  so the first close happens 120 s after boot if no messages arrive.
+The roof's safety logic follows the internal safety monitor (see [Weather & safety](#weather--safety)).
+When it reports **unsafe**, the full close sequence runs (unless Maintenance Mode is on), and opening
+is refused.
 
 ### MQTT commands
 
@@ -157,11 +160,18 @@ A dedicated HTTP server runs on **port 11111**. (ESPHome's own web server on por
 route the PUT requests Alpaca uses.) UDP discovery answers on **port 32227**.
 
 - **Management API:** `apiversions`, `description`, `configureddevices`
-- **Device:** `Dome`, device number **0**, interface version 3 (shutter only)
+- **Devices** (each device number **0**): *Dome* (IDomeV3), *ObservingConditions* (IObservingConditionsV2),
+  *SafetyMonitor* (ISafetyMonitorV3)
+- **Dome**, shutter only:
   - Implemented: `openshutter`, `closeshutter`, `abortslew`, `shutterstatus`, `slewing`,
     `cansetshutter` (true), `connected`/`connect`/`disconnect`/`connecting`, `devicestate`, and the
     common info properties.
   - Azimuth, altitude, park, home and slaving return *NotImplemented*; their `Can*` properties return false.
+
+- **ObservingConditions:** every mapped property, plus `sensordescription`, `timesincelastupdate`,
+  `averageperiod` (0 only: values are instantaneous), `refresh` and `devicestate`. Unmapped properties
+  return *NotImplemented*; a mapped property with all sources stale returns *ValueNotSet* (0x402).
+- **SafetyMonitor:** `issafe` (always false while not connected, as ASCOM requires) and `devicestate`.
 
 **ShutterStatus** follows the *Roof and Flap* cover:
 
@@ -177,6 +187,58 @@ unsafe, and `NotConnected` (0x407) if the client isn't connected. **Abort** is a
 
 Add the device in N.I.N.A. (or any Alpaca client) by discovery, or manually as `http://<device-ip>:11111`.
 To check spec compliance, run ASCOM Conform Universal against it.
+
+---
+
+## Weather & safety
+
+The controller is also an ASCOM **ObservingConditions** and **SafetyMonitor**, fed from MQTT. Open
+**`http://<device-ip>:11111/setup`** and choose *Weather & safety configuration* (protected by
+`alpaca_setup_password`). The configuration is stored in flash and survives reboots and reflashing.
+
+### Parameters
+
+A parameter is one measured quantity, such as wind speed. For each one you set:
+
+- **Name / ID**, **unit**, display **decimals**.
+- **One or more MQTT sources**, for redundant sensors. Each source has:
+  - an exact **topic** (no wildcards);
+  - an optional **JSON path** such as `wind.speed` or `data[0].t` (leave blank for a plain value;
+    `ON`/`OFF`/`true`/`false` read as 1/0);
+  - a **conversion** preset (km/h to mph, m/s to mph, °F to °C, inHg to hPa, ...), or a custom
+    `value x mult + add`;
+  - a **calibration offset**, added after the conversion;
+  - its own **stale timeout**, measured from that source's last valid message.
+- **Combine**: the **median**, **min** or **max** of the sources that are currently fresh. Stale
+  sources are ignored.
+- Optionally, an **ObservingConditions property** to report it over Alpaca. Values are converted to
+  the ASCOM unit automatically (for example mph to m/s, °F to °C).
+
+### Safety rules
+
+Each rule reads **unsafe when** *parameter* `>` / `>=` / `<` / `<=` / `==` / `!=` *set point*.
+
+- **Unsafe takes effect immediately.** A rule returns to safe only after staying safe for its
+  **grace period** (per rule, or the global default).
+- **A rule whose parameter has no fresh sources at all is unsafe.** One fresh source is enough.
+- **The monitor is safe only when every rule is safe.** With **no rules configured, it reports unsafe.**
+- After boot or a configuration change, a source that hasn't reported yet is *pending* until its
+  stale timeout passes. Pending rules count as safe; the grace period only starts after a real
+  unsafe reading.
+
+The overall result drives the roof (unsafe closes it) and Alpaca *SafetyMonitor #0* `IsSafe`. The
+page shows live values, source ages and rule states.
+
+### In Home Assistant
+
+Each parameter becomes a sensor, and each rule becomes a binary sensor (*Safety: <name>*, device
+class *safety*, ON = unsafe). There is also a *Safety Unsafe Reasons* text sensor. They're created
+through MQTT discovery and attach to the controller's device; editing the list adds or removes them
+live. Sensor attributes list every source's value, age and stale state.
+
+> Requires Home Assistant's MQTT integration on the same broker. Because ESPHome's own MQTT
+> discovery is also on by default, HA may show the native entities twice; set `discovery: false`
+> under `mqtt:` if you see duplicates.
 
 ---
 
@@ -209,7 +271,6 @@ more than 2 s. Sequences still don't overlap.
 | `max_travel_time` | `180s` | Roof travel watchdog |
 | `pre_move_delay` | `1s` | Stopped pause (with buzzer) before every move |
 | `move_alert_tune` | RTTTL warble | Movement warning tune |
-| `safety_timeout_s` | `120` | Seconds without a safety message before treating as unsafe |
 | `flap_inches_per_pulse` | `0.007046` | Actuator feedback resolution |
 | `flap_full_travel_pulses` | `1703` | Pulses for full stroke (12") |
 | `flap_end_tolerance_pulses` | `142` | ~1": how near an end a stall must be to count as reaching it |
@@ -223,7 +284,11 @@ more than 2 s. Sequences still don't overlap.
 ```yaml
 encryption_key: "<32-byte base64 Home Assistant API key>"
 ota_password: "<OTA password>"
+alpaca_setup_password: "<password for the weather/safety setup page>"
 ```
+
+The setup page uses HTTP basic authentication (any user name, this password). Alpaca device calls
+need no password.
 
 ### Networking
 
@@ -261,8 +326,9 @@ automatically through `external_components:`.
    at start (raise `flap_start_grace_ms` if it does).
 4. **Interlocks:** verify the flap refuses to open without clearance, and the roof refuses to close
    with the flap unconfirmed.
-5. **Safety:** publish unsafe and check the full close sequence; stop the safety publisher and check
-   the 120 s timeout close.
+5. **Safety:** configure your parameters and rules on the setup page. Check the live values against
+   your stations. Push one rule past its set point and confirm the full close sequence. Stop all of a
+   parameter's sources and confirm the rule goes unsafe after the stale timeout.
 6. **Alpaca:** use discovery from N.I.N.A., open/close/abort, and run Conform Universal.
 
 ## Repository layout
@@ -271,7 +337,9 @@ automatically through `external_components:`.
 alpaca_roof.yaml               ESPHome configuration
 components/alpaca_dome/        ASCOM Alpaca Dome server (external component)
   __init__.py                  config schema / code generation
-  alpaca_dome.h / .cpp         HTTP server, Management + Dome API, UDP discovery
+  alpaca_dome.h / .cpp         HTTP server, Management, Dome / ObservingConditions / SafetyMonitor API, discovery
+  weather_safety.h / .cpp      MQTT weather parameters, safety rules, HA discovery, NVS storage
+  web_ui.h                     weather & safety setup page
 ```
 
 ## License

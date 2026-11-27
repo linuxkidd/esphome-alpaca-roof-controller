@@ -1,4 +1,5 @@
 #include "alpaca_dome.h"
+#include "web_ui.h"
 
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
@@ -18,13 +19,15 @@ namespace esphome::alpaca_dome {
 static const char *const TAG = "alpaca_dome";
 
 static constexpr uint16_t DISCOVERY_PORT = 32227;
-static constexpr int INTERFACE_VERSION = 3;  // IDomeV3
-static constexpr const char *DRIVER_VERSION = "1.0.0";
+static constexpr const char *DRIVER_VERSION = "1.1.0";
 static constexpr size_t MAX_BODY_LEN = 2048;
+static constexpr size_t MAX_CONFIG_LEN = 32768;
 static constexpr uint32_t PENDING_HOLD_MS = 2000;
 
 // ASCOM / Alpaca error numbers
 static constexpr int ERR_NOT_IMPLEMENTED = 0x400;
+static constexpr int ERR_INVALID_VALUE = 0x401;
+static constexpr int ERR_VALUE_NOT_SET = 0x402;
 static constexpr int ERR_NOT_CONNECTED = 0x407;
 static constexpr int ERR_INVALID_OPERATION = 0x40B;
 static constexpr int ERR_ACTION_NOT_IMPLEMENTED = 0x40C;
@@ -147,6 +150,49 @@ static const char *json_bool(bool b) { return b ? "true" : "false"; }
 
 static bool time_reached(uint32_t deadline) { return static_cast<int32_t>(millis() - deadline) >= 0; }
 
+static std::string fmt_float(float v) {
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%.4f", v);
+  return buf;
+}
+
+static std::string base64_decode(const std::string &in) {
+  static const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  int val = 0, bits = -8;
+  for (char c : in) {
+    if (c == '=')
+      break;
+    size_t pos = chars.find(c);
+    if (pos == std::string::npos)
+      continue;
+    val = (val << 6) + static_cast<int>(pos);
+    bits += 6;
+    if (bits >= 0) {
+      out += static_cast<char>((val >> bits) & 0xFF);
+      bits -= 8;
+    }
+  }
+  return out;
+}
+
+struct DeviceInfo {
+  const char *type;  // lower-case Alpaca device type
+  const char *type_name;
+  int interface_version;
+  const char *description;
+  const char *driver_info;
+  const char *uid_prefix;
+};
+static const DeviceInfo DEVICES[3] = {
+    {"dome", "Dome", 3, "ESPHome roll-off roof controller (roof + flap)",
+     "ESPHome alpaca_dome component, roll-off roof (shutter only)", "esphome-alpaca-dome-"},
+    {"observingconditions", "ObservingConditions", 2, "ESPHome weather from MQTT sources",
+     "ESPHome alpaca_dome component, MQTT-fed observing conditions", "esphome-alpaca-oc-"},
+    {"safetymonitor", "SafetyMonitor", 3, "ESPHome safety monitor (rules on MQTT weather data)",
+     "ESPHome alpaca_dome component, rule-based safety monitor", "esphome-alpaca-sm-"},
+};
+
 // ---------------------------------------------------------------------------
 // Component lifecycle
 // ---------------------------------------------------------------------------
@@ -154,17 +200,18 @@ static bool time_reached(uint32_t deadline) { return static_cast<int32_t>(millis
 void AlpacaDome::setup() {
   uint8_t mac[6];
   get_mac_address_raw(mac);
-  char uid[48];
-  snprintf(uid, sizeof(uid), "esphome-alpaca-dome-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4],
-           mac[5]);
-  this->unique_id_ = uid;
+  char hex[13];
+  snprintf(hex, sizeof(hex), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  this->unique_id_ = hex;
+
+  this->weather_.setup();
 
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
   config.server_port = this->port_;
   config.ctrl_port = this->port_;  // must differ from other httpd instances (ESPHome web server uses the default)
   config.max_open_sockets = 3;
   config.lru_purge_enable = true;
-  config.stack_size = 6144;
+  config.stack_size = 8192;
   config.uri_match_fn = httpd_uri_match_wildcard;
 
   if (httpd_start(&this->server_, &config) != ESP_OK) {
@@ -183,6 +230,10 @@ void AlpacaDome::setup() {
   httpd_uri_t put_uri = get_uri;
   put_uri.method = HTTP_PUT;
   httpd_register_uri_handler(this->server_, &put_uri);
+
+  httpd_uri_t post_uri = get_uri;
+  post_uri.method = HTTP_POST;
+  httpd_register_uri_handler(this->server_, &post_uri);
 
   if (this->discovery_) {
     int fd = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -215,12 +266,16 @@ void AlpacaDome::dump_config() {
                 "  Port: %u\n"
                 "  Discovery: %s\n"
                 "  Device name: %s\n"
-                "  Unique ID: %s",
+                "  Devices: Dome #0, ObservingConditions #0, SafetyMonitor #0\n"
+                "  Setup page: http://<ip>:%u/setup (%s)",
                 this->port_, this->discovery_fd_ >= 0 ? "listening on 32227" : "off", this->device_name_.c_str(),
-                this->unique_id_.c_str());
+                this->port_, this->setup_password_.empty() ? "NO PASSWORD" : "password protected");
+  if (this->setup_password_.empty())
+    ESP_LOGW(TAG, "No setup_password set: anyone on the network can change the safety configuration!");
 }
 
 void AlpacaDome::loop() {
+  this->weather_.loop();
   this->process_commands_();
   this->update_snapshot_();
   if (this->discovery_fd_ >= 0)
@@ -337,8 +392,53 @@ esp_err_t AlpacaDome::send_http_error_(httpd_req_t *req, const char *status, con
   return httpd_resp_send(req, message.c_str(), message.size());
 }
 
+bool AlpacaDome::check_auth_(httpd_req_t *req) {
+  if (this->setup_password_.empty())
+    return true;
+  size_t len = httpd_req_get_hdr_value_len(req, "Authorization");
+  if (len > 0 && len < 512) {
+    std::string hdr(len + 1, '\0');
+    if (httpd_req_get_hdr_value_str(req, "Authorization", &hdr[0], len + 1) == ESP_OK) {
+      hdr.resize(len);
+      if (hdr.rfind("Basic ", 0) == 0) {
+        std::string creds = base64_decode(hdr.substr(6));
+        size_t colon = creds.find(':');
+        if (colon != std::string::npos && creds.substr(colon + 1) == this->setup_password_)
+          return true;
+      }
+    }
+  }
+  httpd_resp_set_status(req, "401 Unauthorized");
+  httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Roof Controller Setup\"");
+  httpd_resp_set_type(req, "text/plain");
+  httpd_resp_send(req, "Authentication required", HTTPD_RESP_USE_STRLEN);
+  return false;
+}
+
+static esp_err_t read_body(httpd_req_t *req, std::string &body) {
+  body.assign(req->content_len, '\0');
+  size_t received = 0;
+  while (received < req->content_len) {
+    int r = httpd_req_recv(req, &body[received], req->content_len - received);
+    if (r == HTTPD_SOCK_ERR_TIMEOUT)
+      continue;
+    if (r <= 0)
+      return ESP_FAIL;
+    received += r;
+  }
+  return ESP_OK;
+}
+
+static esp_err_t send_json(httpd_req_t *req, const std::string &json, const char *status = "200 OK") {
+  httpd_resp_set_status(req, status);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, json.c_str(), json.size());
+}
+
 esp_err_t AlpacaDome::handle_request_(httpd_req_t *req) {
   const bool is_put = req->method == HTTP_PUT;
+  const bool is_post = req->method == HTTP_POST;
 
   std::string uri = req->uri;
   std::string query;
@@ -351,22 +451,43 @@ esp_err_t AlpacaDome::handle_request_(httpd_req_t *req) {
   while (path.size() > 1 && path.back() == '/')
     path.pop_back();
 
+  // ----- Weather / safety configuration API (JSON) -----
+  if (path.rfind("/weather/api/", 0) == 0) {
+    if (path == "/weather/api/meta" && !is_put && !is_post)
+      return send_json(req, WeatherSafety::meta_json());
+    if (path == "/weather/api/status" && !is_put && !is_post)
+      return send_json(req, this->weather_.status_json());
+    if (path == "/weather/api/config") {
+      if (!this->check_auth_(req))
+        return ESP_OK;
+      if (is_post) {
+        if (req->content_len > MAX_CONFIG_LEN)
+          return send_json(req, "{\"error\":\"Configuration too large\"}", "400 Bad Request");
+        std::string body;
+        if (read_body(req, body) != ESP_OK)
+          return ESP_FAIL;
+        std::string error;
+        if (!this->weather_.submit_config(body, error))
+          return send_json(req, "{\"error\":" + json_str(error) + "}", "400 Bad Request");
+        return send_json(req, "{\"ok\":true}");
+      }
+      if (!is_put)
+        return send_json(req, this->weather_.config_json());
+    }
+    return this->send_http_error_(req, "404 Not Found", "Not found");
+  }
+  if (is_post)
+    return this->send_http_error_(req, "405 Method Not Allowed", "POST is only used by the configuration API");
+
   Params params;
   parse_form(query, params);
   if (is_put) {
     // Alpaca PUT parameters are sent as application/x-www-form-urlencoded in the body.
     if (req->content_len > MAX_BODY_LEN)
       return this->send_http_error_(req, "400 Bad Request", "Request body too large");
-    std::string body(req->content_len, '\0');
-    size_t received = 0;
-    while (received < req->content_len) {
-      int r = httpd_req_recv(req, &body[received], req->content_len - received);
-      if (r == HTTPD_SOCK_ERR_TIMEOUT)
-        continue;
-      if (r <= 0)
-        return ESP_FAIL;
-      received += r;
-    }
+    std::string body;
+    if (read_body(req, body) != ESP_OK)
+      return ESP_FAIL;
     parse_form(body, params);
   }
 
@@ -378,31 +499,69 @@ esp_err_t AlpacaDome::handle_request_(httpd_req_t *req) {
     return this->handle_management_(req, path, ctid);
   }
 
-  if (path == "/setup" || path == "/setup/v1/dome/0/setup") {
+  // ----- Setup pages -----
+  if (path == "/setup/v1/safetymonitor/0/setup" || path == "/setup/v1/observingconditions/0/setup" ||
+      path == "/weather") {
+    if (is_put)
+      return this->send_http_error_(req, "400 Bad Request", "Setup supports GET only");
+    if (!this->check_auth_(req))
+      return ESP_OK;
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_send(req, WEATHER_UI_HTML, HTTPD_RESP_USE_STRLEN);
+  }
+  if (path == "/setup" || path == "/setup/v1/dome/0/setup" || path == "/") {
     if (is_put)
       return this->send_http_error_(req, "400 Bad Request", "Setup supports GET only");
     std::string html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + this->device_name_ +
-                       "</title></head><body><h1>" + this->device_name_ +
-                       "</h1><p>ESPHome Alpaca roll-off roof. Configuration is managed in the ESPHome YAML.</p></body>"
-                       "</html>";
+                       "</title><style>body{font:15px system-ui,sans-serif;margin:2em}</style></head><body><h1>" +
+                       this->device_name_ +
+                       "</h1><p>ESPHome Alpaca roll-off roof controller.</p><ul>"
+                       "<li>Dome #0: roof + flap (configured in the ESPHome YAML)</li>"
+                       "<li><a href=\"/setup/v1/safetymonitor/0/setup\">Weather &amp; safety configuration</a> "
+                       "(ObservingConditions #0, SafetyMonitor #0)</li></ul></body></html>";
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, html.c_str(), html.size());
   }
 
-  static const char *const DOME_PREFIX = "/api/v1/dome/";
-  if (path.rfind(DOME_PREFIX, 0) == 0) {
-    std::string rest = path.substr(strlen(DOME_PREFIX));
-    size_t slash = rest.find('/');
-    std::string devnum = rest.substr(0, slash);
+  // ----- Device API: /api/v1/<type>/<number>/<method> -----
+  static const char *const API_PREFIX = "/api/v1/";
+  if (path.rfind(API_PREFIX, 0) == 0) {
+    std::string rest = path.substr(strlen(API_PREFIX));
+    size_t s1 = rest.find('/');
+    std::string type = rest.substr(0, s1);
+    int dev = -1;
+    for (int i = 0; i < 3; i++)
+      if (type == DEVICES[i].type)
+        dev = i;
+    if (dev < 0)
+      return this->send_http_error_(req, "400 Bad Request", "Unsupported device type: " + type);
+    if (s1 == std::string::npos)
+      return this->send_http_error_(req, "400 Bad Request", "Missing device number");
+    size_t s2 = rest.find('/', s1 + 1);
+    std::string devnum = rest.substr(s1 + 1, s2 == std::string::npos ? std::string::npos : s2 - s1 - 1);
     if (devnum != "0")
-      return this->send_http_error_(req, "400 Bad Request", "Dome device number " + devnum + " does not exist");
-    if (slash == std::string::npos || slash + 1 >= rest.size())
+      return this->send_http_error_(req, "400 Bad Request",
+                                    std::string(DEVICES[dev].type_name) + " device number " + devnum + " does not exist");
+    if (s2 == std::string::npos || s2 + 1 >= rest.size())
       return this->send_http_error_(req, "400 Bad Request", "Missing method name");
-    return this->handle_dome_(req, is_put, rest.substr(slash + 1), params, ctid);
+    std::string method = rest.substr(s2 + 1);
+
+    bool handled = false;
+    esp_err_t r = this->handle_common_(req, dev, is_put, method, params, ctid, handled);
+    if (handled)
+      return r;
+    switch (dev) {
+      case DEV_DOME:
+        return this->handle_dome_(req, is_put, method, params, ctid);
+      case DEV_OC:
+        return this->handle_oc_(req, is_put, method, params, ctid);
+      default:
+        return this->handle_sm_(req, is_put, method, params, ctid);
+    }
   }
 
   if (path.rfind("/api/", 0) == 0)
-    return this->send_http_error_(req, "400 Bad Request", "Unsupported device type or API version");
+    return this->send_http_error_(req, "400 Bad Request", "Unsupported API version");
 
   return this->send_http_error_(req, "404 Not Found", "Not found");
 }
@@ -418,11 +577,75 @@ esp_err_t AlpacaDome::handle_management_(httpd_req_t *req, const std::string &pa
     return this->send_alpaca_(req, ctid, v);
   }
   if (path == "/management/v1/configureddevices") {
-    std::string v = "[{\"DeviceName\":" + json_str(this->device_name_) +
-                    ",\"DeviceType\":\"Dome\",\"DeviceNumber\":0,\"UniqueID\":" + json_str(this->unique_id_) + "}]";
+    std::string v = "[";
+    for (int i = 0; i < 3; i++) {
+      if (i)
+        v += ',';
+      v += "{\"DeviceName\":" + json_str(this->device_label_(i)) + ",\"DeviceType\":\"" + DEVICES[i].type_name +
+           "\",\"DeviceNumber\":0,\"UniqueID\":" + json_str(DEVICES[i].uid_prefix + this->unique_id_) + "}";
+    }
+    v += "]";
     return this->send_alpaca_(req, ctid, v);
   }
   return this->send_http_error_(req, "400 Bad Request", "Unknown management endpoint");
+}
+
+std::string AlpacaDome::device_label_(int dev) const {
+  switch (dev) {
+    case DEV_DOME:
+      return this->device_name_;
+    case DEV_OC:
+      return this->device_name_ + " Weather";
+    default:
+      return this->device_name_ + " Safety Monitor";
+  }
+}
+
+esp_err_t AlpacaDome::handle_common_(httpd_req_t *req, int dev, bool is_put, const std::string &method,
+                                     const Params &params, uint32_t ctid, bool &handled) {
+  handled = true;
+  auto ok = [&](const std::string &value = "") { return this->send_alpaca_(req, ctid, value); };
+  const DeviceInfo &info = DEVICES[dev];
+  if (!is_put) {
+    if (method == "connected")
+      return ok(json_bool(this->connected_[dev]));
+    if (method == "connecting")
+      return ok("false");
+    if (method == "description")
+      return ok(json_str(info.description));
+    if (method == "driverinfo")
+      return ok(json_str(info.driver_info));
+    if (method == "driverversion")
+      return ok(json_str(DRIVER_VERSION));
+    if (method == "interfaceversion")
+      return ok(std::to_string(info.interface_version));
+    if (method == "name")
+      return ok(json_str(this->device_label_(dev)));
+    if (method == "supportedactions")
+      return ok("[]");
+  } else {
+    if (method == "connected") {
+      bool v;
+      if (!parse_bool(find_param(params, "connected"), v))
+        return this->send_http_error_(req, "400 Bad Request", "Missing or invalid Connected parameter");
+      this->connected_[dev] = v;
+      return ok();
+    }
+    if (method == "connect") {
+      this->connected_[dev] = true;
+      return ok();
+    }
+    if (method == "disconnect") {
+      this->connected_[dev] = false;
+      return ok();
+    }
+    if (method == "action")
+      return this->send_alpaca_(req, ctid, "", ERR_ACTION_NOT_IMPLEMENTED, "No custom actions are supported");
+    if (method == "commandblind" || method == "commandbool" || method == "commandstring")
+      return this->send_alpaca_(req, ctid, "", ERR_NOT_IMPLEMENTED, method + " is not implemented");
+  }
+  handled = false;
+  return ESP_OK;
 }
 
 esp_err_t AlpacaDome::handle_dome_(httpd_req_t *req, bool is_put, const std::string &method, const Params &params,
@@ -435,31 +658,12 @@ esp_err_t AlpacaDome::handle_dome_(httpd_req_t *req, bool is_put, const std::str
   const bool moving = shutter == SHUTTER_OPENING || shutter == SHUTTER_CLOSING;
 
   if (!is_put) {
-    // ----- Common properties -----
-    if (method == "connected")
-      return ok(json_bool(this->connected_));
-    if (method == "connecting")
-      return ok("false");
-    if (method == "description")
-      return ok(json_str("ESPHome roll-off roof controller (roof + flap)"));
-    if (method == "driverinfo")
-      return ok(json_str("ESPHome alpaca_dome component, roll-off roof (shutter only)"));
-    if (method == "driverversion")
-      return ok(json_str(DRIVER_VERSION));
-    if (method == "interfaceversion")
-      return ok(std::to_string(INTERFACE_VERSION));
-    if (method == "name")
-      return ok(json_str(this->device_name_));
-    if (method == "supportedactions")
-      return ok("[]");
     if (method == "devicestate") {
       std::string v = "[{\"Name\":\"ShutterStatus\",\"Value\":" + std::to_string(shutter) +
                       "},{\"Name\":\"Slewing\",\"Value\":" + json_bool(moving) +
                       "},{\"Name\":\"AtHome\",\"Value\":false},{\"Name\":\"AtPark\",\"Value\":false}]";
       return ok(v);
     }
-
-    // ----- Dome properties -----
     if (method == "shutterstatus")
       return ok(std::to_string(shutter));
     if (method == "slewing")
@@ -472,30 +676,8 @@ esp_err_t AlpacaDome::handle_dome_(httpd_req_t *req, bool is_put, const std::str
       return ok("false");
     if (method == "altitude" || method == "azimuth")
       return not_impl();
-
     return this->send_http_error_(req, "400 Bad Request", "Unknown GET method: " + method);
   }
-
-  // ----- PUT methods -----
-  if (method == "connected") {
-    bool v;
-    if (!parse_bool(find_param(params, "connected"), v))
-      return this->send_http_error_(req, "400 Bad Request", "Missing or invalid Connected parameter");
-    this->connected_ = v;
-    return ok();
-  }
-  if (method == "connect") {
-    this->connected_ = true;
-    return ok();
-  }
-  if (method == "disconnect") {
-    this->connected_ = false;
-    return ok();
-  }
-  if (method == "action")
-    return err(ERR_ACTION_NOT_IMPLEMENTED, "No custom actions are supported");
-  if (method == "commandblind" || method == "commandbool" || method == "commandstring")
-    return not_impl();
 
   // Stopping is always honoured, connected or not.
   if (method == "abortslew") {
@@ -504,7 +686,7 @@ esp_err_t AlpacaDome::handle_dome_(httpd_req_t *req, bool is_put, const std::str
   }
 
   if (method == "openshutter" || method == "closeshutter") {
-    if (!this->connected_)
+    if (!this->connected_[DEV_DOME])
       return err(ERR_NOT_CONNECTED, "Not connected");
     if (this->maintenance_state_)
       return err(ERR_INVALID_OPERATION, "Maintenance mode is on: remote roof commands are disabled");
@@ -540,6 +722,79 @@ esp_err_t AlpacaDome::handle_dome_(httpd_req_t *req, bool is_put, const std::str
     return not_impl();
 
   return this->send_http_error_(req, "400 Bad Request", "Unknown PUT method: " + method);
+}
+
+esp_err_t AlpacaDome::handle_oc_(httpd_req_t *req, bool is_put, const std::string &method, const Params &params,
+                                 uint32_t ctid) {
+  auto ok = [&](const std::string &value = "") { return this->send_alpaca_(req, ctid, value); };
+  auto err = [&](int num, const std::string &msg) { return this->send_alpaca_(req, ctid, "", num, msg); };
+
+  if (!is_put) {
+    if (method == "averageperiod")
+      return ok("0.0");
+    if (method == "devicestate")
+      return ok(this->weather_.oc_device_state_json());
+    if (WeatherSafety::is_oc_property(method)) {
+      float v;
+      bool valid;
+      if (!this->weather_.oc_value(method, v, valid))
+        return err(ERR_NOT_IMPLEMENTED, method + " is not configured");
+      if (!valid)
+        return err(ERR_VALUE_NOT_SET, method + ": no current data (all sources stale)");
+      return ok(fmt_float(v));
+    }
+    if (method == "sensordescription" || method == "timesincelastupdate") {
+      const std::string *name_p = find_param(params, "sensorname");
+      std::string name = name_p ? to_lower(*name_p) : "";
+      if (method == "sensordescription") {
+        if (!WeatherSafety::is_oc_property(name))
+          return err(ERR_INVALID_VALUE, "Unknown SensorName '" + (name_p ? *name_p : std::string()) + "'");
+        std::string desc;
+        if (!this->weather_.oc_description(name, desc))
+          return err(ERR_NOT_IMPLEMENTED, name + " is not configured");
+        return ok(json_str(desc));
+      }
+      if (!name.empty() && !WeatherSafety::is_oc_property(name))
+        return err(ERR_INVALID_VALUE, "Unknown SensorName '" + (name_p ? *name_p : std::string()) + "'");
+      float secs;
+      bool valid;
+      if (!this->weather_.oc_time_since_update(name, secs, valid))
+        return err(ERR_NOT_IMPLEMENTED, (name.empty() ? std::string("No sensors are") : name + " is") + " configured");
+      if (!valid)
+        return err(ERR_VALUE_NOT_SET, "No data received yet");
+      return ok(fmt_float(secs));
+    }
+    return this->send_http_error_(req, "400 Bad Request", "Unknown GET method: " + method);
+  }
+
+  if (method == "averageperiod") {
+    const std::string *v = find_param(params, "averageperiod");
+    char *end = nullptr;
+    float period = v ? strtof(v->c_str(), &end) : NAN;
+    if (v == nullptr || end == nullptr || *end != '\0' || !std::isfinite(period))
+      return this->send_http_error_(req, "400 Bad Request", "Missing or invalid AveragePeriod parameter");
+    if (period != 0.0f)
+      return err(ERR_INVALID_VALUE, "Only AveragePeriod = 0 (instantaneous values) is supported");
+    return ok();
+  }
+  if (method == "refresh")
+    return ok();
+  return this->send_http_error_(req, "400 Bad Request", "Unknown PUT method: " + method);
+}
+
+esp_err_t AlpacaDome::handle_sm_(httpd_req_t *req, bool is_put, const std::string &method, const Params &params,
+                                 uint32_t ctid) {
+  auto ok = [&](const std::string &value = "") { return this->send_alpaca_(req, ctid, value); };
+  if (!is_put) {
+    // ASCOM: IsSafe must be false while not connected.
+    const bool safe = this->connected_[DEV_SM] && this->weather_.is_safe();
+    if (method == "issafe")
+      return ok(json_bool(safe));
+    if (method == "devicestate")
+      return ok(std::string("[{\"Name\":\"IsSafe\",\"Value\":") + json_bool(safe) + "}]");
+  }
+  return this->send_http_error_(req, "400 Bad Request", "Unknown " + std::string(is_put ? "PUT" : "GET") +
+                                                            " method: " + method);
 }
 
 }  // namespace esphome::alpaca_dome
