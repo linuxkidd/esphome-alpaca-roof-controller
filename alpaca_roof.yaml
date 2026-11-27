@@ -14,13 +14,40 @@ substitutions:
   # Safety monitor: treat as UNSAFE if no safety/issafe message arrives for this many seconds
   safety_timeout_s: "120"
 
+  # East-wall flap: linear actuator, hall-effect feedback pulses on DI8
+  flap_inches_per_pulse: "0.007046"
+  flap_full_travel_pulses: "1703"     # 12.0 in / 0.007046 in per pulse
+  flap_end_tolerance_pulses: "142"    # ~1 in: how far from the expected end a stall may be and still count as "the end"
+  flap_max_travel_time: 30s           # watchdog (normal full travel ~18 s at ~0.67 in/s, ~95 pulses/s)
+  flap_stall_ms: "500"                # no pulses for this long while driven = flap is no longer moving
+  flap_start_grace_ms: "1000"         # ignore missing pulses for this long after the motor is enabled
+
 # ---------------------------------------------------------------------------
 # Wiring summary
 #   Relay 1 (Movement Enable): OFF = motor enabled via NC contact; ON = STOP.
 #   Relay 2 (Direction):       ON  = OPEN (NO contact);  OFF = CLOSE (NC contact).
+#   Relay 7 (Flap Direction):  OFF = EXTEND = flap CLOSE (NC contact); ON = RETRACT = flap OPEN (NO contact).
+#   Relay 8 (Flap Enable):     OFF = actuator enabled via NC contact; ON = STOP.
 #   Buzzer: sounds an alert for pre_move_delay before every move (manual or automatic).
 #   DI1 = roof fully OPEN limit, DI2 = roof fully CLOSED limit.
 #   DI3 = going OFF triggers an automatic close (unless in maintenance mode).
+#   DI8 = flap actuator hall-effect pulses (0.007046 in/pulse, 12 in travel).
+#         Direction comes from Relay 7; end of travel = pulses stop while driven.
+#
+# Covers / Alpaca
+#   "Roof and Flap" (Alpaca Dome #0): open = roof fully open, then flap open;
+#                                     close = flap close (extend), then roof close.
+#   "Roof":  rolling roof only.        "Flap": flap only (with position).
+#
+# Roof / flap interlock (the flap is mechanically locked until the roof is ~10 in open)
+#   * The flap may only OPEN (retract) when the roof is fully open (DI1) and the
+#     roof is not moving. Extending (closing) is always allowed: if the roof
+#     interlock holds the flap, the actuator simply stops producing pulses.
+#   * The roof may only CLOSE once the last flap extend ran until the flap stopped
+#     moving ("flap closed confirmed").
+#   * Roof and flap never move at the same time.
+#   * Maintenance Mode bypasses these roof/flap interlocks for the "Roof" and
+#     "Flap" covers. The roof limit switches are never bypassed.
 #
 # Motion rules
 #   * The limit switches are never bypassed: a move toward an active limit is
@@ -29,7 +56,9 @@ substitutions:
 #     Mode is on (an operator is in charge).
 #   * Maintenance Mode disables all automatic and remote behaviour: the safety
 #     auto-close, the DI3 auto-close, MQTT commands and Alpaca open/close.
-#     The HA cover and switches keep working.
+#     The HA covers and switches keep working.
+#   * Automatic closes (safety, DI3, MQTT, Alpaca) always run the full close
+#     sequence: extend the flap until it stops moving, then close the roof.
 #   * Every move has a travel watchdog (max_travel_time). If it trips, the
 #     motor is stopped and "Roof Fault" turns on until the next command or limit.
 #     A timed-out close is not retried automatically by the safety logic.
@@ -111,6 +140,52 @@ globals:
     type: int
     initial_value: '0'
 
+  # ---- Flap position tracking ----
+  # Estimated actuator extension in pulses: 0 = fully retracted (OPEN), full travel = extended (CLOSED).
+  - id: flap_pulses
+    type: int
+    restore_value: true
+    initial_value: '${flap_full_travel_pulses}'
+  # The last extend ran until the flap stopped moving (end of travel or roof interlock).
+  - id: flap_closed_confirmed
+    type: bool
+    restore_value: true
+    initial_value: 'true'
+  # The last retract stalled at (or within tolerance of) full retraction.
+  - id: flap_open_confirmed
+    type: bool
+    restore_value: true
+    initial_value: 'false'
+  # Flap fault: 0 = none, 1 = open timed out, 2 = close timed out (still pulsing),
+  #             3 = stopped opening early (obstruction?), 4 = stopped closing early with the roof open
+  #             (obstruction?), 5 = no feedback pulses while opening (jammed / interlocked / DI8 fault)
+  - id: flap_fault
+    type: int
+    initial_value: '0'
+  # Requested stop point for partial moves from the Flap cover slider (-1 = run to the end)
+  - id: flap_target
+    type: int
+    initial_value: '-1'
+  # Move supervision (see the 100 ms interval)
+  - id: flap_driving
+    type: bool
+    initial_value: 'false'
+  - id: flap_result         # 0 = running, 1 = stopped moving (stall), 2 = target reached
+    type: int
+    initial_value: '0'
+  - id: flap_go_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: flap_last_pulse_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: flap_move_pulses
+    type: uint32_t
+    initial_value: '0'
+  - id: flap_last_total
+    type: uint32_t
+    initial_value: '0'
+
 text_sensor:
   - platform: ethernet_info
     ip_address:
@@ -135,13 +210,10 @@ web_server:
 alpaca_dome:
   port: 11111
   device_name: ${device_friendly}
-  open_switch: relay1
-  close_switch: relay2
-  open_limit: di1
-  closed_limit: di2
+  cover: roof_all               # the combined roof + flap sequence
   maintenance_switch: maintenance_mode
   safe_sensor: safety_ok
-  fault_sensor: roof_fault
+  fault_sensor: enclosure_fault
 
 # I2C bus
 i2c:
@@ -213,6 +285,22 @@ interval:
             id(global_is_safe) = 0;
           }
       - script.execute: enforce_safety
+
+  # Flap move supervision: detect "no longer moving" and partial-move targets.
+  - interval: 100ms
+    then:
+      - lambda: |-
+          if (!id(flap_driving) || id(flap_result) != 0) return;
+          const uint32_t now = millis();
+          const bool extending = !id(relay7_gpio).state;
+          const int target = id(flap_target);
+          if (target >= 0 && (extending ? id(flap_pulses) >= target : id(flap_pulses) <= target)) {
+            id(flap_result) = 2;
+            return;
+          }
+          if (now - id(flap_go_ms) < ${flap_start_grace_ms}UL) return;
+          const uint32_t ref = id(flap_move_pulses) > 0 ? id(flap_last_pulse_ms) : id(flap_go_ms);
+          if (now - ref >= ${flap_stall_ms}UL) id(flap_result) = 1;
 
 script:
   # ---- Low-level motion. Only these scripts ever release the Movement Enable relay. ----
@@ -307,6 +395,11 @@ script:
             ESP_LOGW("roof", "Open refused: safety monitor reports UNSAFE (Maintenance Mode overrides)");
             return;
           }
+          if (!id(maintenance_mode).state &&
+              (id(flap_move_extend).is_running() || id(flap_move_retract).is_running())) {
+            ESP_LOGW("roof", "Open refused: flap is moving");
+            return;
+          }
           id(move_open).execute();
 
   - id: request_close
@@ -317,7 +410,268 @@ script:
             ESP_LOGW("roof", "Close ignored: closed limit (DI2) already active");
             return;
           }
+          if (!id(maintenance_mode).state) {
+            if (id(flap_move_extend).is_running() || id(flap_move_retract).is_running()) {
+              ESP_LOGW("roof", "Close refused: flap is moving");
+              return;
+            }
+            if (!id(flap_closed_confirmed)) {
+              ESP_LOGW("roof", "Close refused: flap not confirmed closed (use 'Roof and Flap', or Maintenance Mode)");
+              return;
+            }
+          }
           id(move_close).execute();
+
+  # ---- Flap low-level motion. Only these scripts ever release the Flap Enable relay. ----
+  - id: flap_move_extend          # CLOSE the flap
+    then:
+      - script.stop: flap_move_retract
+      - lambda: |-
+          id(flap_driving) = false;
+          id(flap_fault) = 0;
+          id(flap_closed_confirmed) = false;
+          id(flap_open_confirmed) = false;
+      - switch.turn_on: relay8_gpio      # STOP
+      - cover.template.publish:
+          id: flap_cover
+          current_operation: CLOSING
+      - rtttl.play:
+          id: rtttl_buzzer
+          rtttl: "${move_alert_tune}"
+      - delay: ${pre_move_delay}
+      - switch.turn_off: relay7_gpio     # direction = EXTEND (close)
+      - delay: 200ms
+      - lambda: |-
+          id(flap_move_pulses) = 0;
+          id(flap_result) = 0;
+          id(flap_go_ms) = millis();
+          id(flap_driving) = true;
+      - switch.turn_off: relay8_gpio     # GO
+      - wait_until:
+          condition:
+            lambda: 'return id(flap_result) != 0;'
+          timeout: ${flap_max_travel_time}
+      - switch.turn_on: relay8_gpio      # STOP
+      - lambda: |-
+          id(flap_driving) = false;
+          const int FULL = ${flap_full_travel_pulses}, TOL = ${flap_end_tolerance_pulses};
+          const float IPP = ${flap_inches_per_pulse};
+          if (id(flap_result) == 0) {
+            id(flap_fault) = 2;
+            ESP_LOGE("flap", "Flap CLOSE still producing pulses after ${flap_max_travel_time}: stopped");
+          } else if (id(flap_result) == 2) {
+            ESP_LOGI("flap", "Flap reached target: %.2f in extended", id(flap_pulses) * IPP);
+          } else {
+            // No longer moving in the extend direction: closed as far as it will go.
+            id(flap_closed_confirmed) = true;
+            if (id(di1).state) {
+              // Roof fully open, so the flap travels freely: this should be the real end of travel.
+              if (id(flap_move_pulses) == 0 || id(flap_pulses) >= FULL - TOL) {
+                if (id(flap_pulses) < FULL - TOL)
+                  ESP_LOGW("flap", "Flap was already closed; position estimate corrected from %.2f in", id(flap_pulses) * IPP);
+                id(flap_pulses) = FULL;   // recalibrate
+              } else {
+                id(flap_fault) = 4;
+                ESP_LOGW("flap", "Flap stopped closing %.2f in short of fully closed (obstruction?)",
+                         (FULL - id(flap_pulses)) * IPP);
+              }
+            } else {
+              ESP_LOGI("flap", "Flap stopped extending at ~%.2f in (end of travel or roof interlock)", id(flap_pulses) * IPP);
+            }
+          }
+      - cover.template.publish:
+          id: flap_cover
+          current_operation: IDLE
+
+  - id: flap_move_retract         # OPEN the flap
+    then:
+      - script.stop: flap_move_extend
+      - lambda: |-
+          id(flap_driving) = false;
+          id(flap_fault) = 0;
+          id(flap_closed_confirmed) = false;
+          id(flap_open_confirmed) = false;
+      - switch.turn_on: relay8_gpio      # STOP
+      - cover.template.publish:
+          id: flap_cover
+          current_operation: OPENING
+      - rtttl.play:
+          id: rtttl_buzzer
+          rtttl: "${move_alert_tune}"
+      - delay: ${pre_move_delay}
+      - switch.turn_on: relay7_gpio      # direction = RETRACT (open)
+      - delay: 200ms
+      - lambda: |-
+          id(flap_move_pulses) = 0;
+          id(flap_result) = 0;
+          id(flap_go_ms) = millis();
+          id(flap_driving) = true;
+      - switch.turn_off: relay8_gpio     # GO
+      - wait_until:
+          condition:
+            lambda: 'return id(flap_result) != 0;'
+          timeout: ${flap_max_travel_time}
+      - switch.turn_on: relay8_gpio      # STOP
+      - lambda: |-
+          id(flap_driving) = false;
+          const int TOL = ${flap_end_tolerance_pulses};
+          const float IPP = ${flap_inches_per_pulse};
+          if (id(flap_result) == 0) {
+            id(flap_fault) = 1;
+            ESP_LOGE("flap", "Flap OPEN still producing pulses after ${flap_max_travel_time}: stopped");
+          } else if (id(flap_result) == 2) {
+            ESP_LOGI("flap", "Flap reached target: %.2f in extended", id(flap_pulses) * IPP);
+          } else if (id(flap_move_pulses) == 0) {
+            if (id(di1).state && id(flap_pulses) <= TOL) {
+              id(flap_pulses) = 0;          // was already fully open
+              id(flap_open_confirmed) = true;
+            } else {
+              id(flap_fault) = 5;
+              ESP_LOGE("flap", "No DI8 feedback pulses while opening: flap jammed, interlocked, or sensor fault");
+            }
+          } else if (id(flap_pulses) <= TOL) {
+            id(flap_pulses) = 0;            // recalibrate at full retraction
+            id(flap_open_confirmed) = true;
+          } else {
+            id(flap_fault) = 3;
+            ESP_LOGW("flap", "Flap stopped opening %.2f in from fully open (obstruction?)", id(flap_pulses) * IPP);
+          }
+      - cover.template.publish:
+          id: flap_cover
+          current_operation: IDLE
+
+  - id: stop_flap
+    then:
+      - script.stop: flap_move_extend
+      - script.stop: flap_move_retract
+      - switch.turn_on: relay8_gpio      # STOP
+      - lambda: 'id(flap_driving) = false;'
+      - cover.template.publish:
+          id: flap_cover
+          current_operation: IDLE
+
+  # ---- Flap requests. target = stop point in pulses for partial moves, -1 = run to the end. ----
+  - id: flap_request_open         # retract
+    parameters:
+      target: int
+    then:
+      - lambda: |-
+          if (!id(maintenance_mode).state) {
+            if (!id(di1).state) {
+              ESP_LOGW("flap", "Flap open refused: roof is not fully open (DI1). Maintenance Mode overrides.");
+              return;
+            }
+            if (id(move_open).is_running() || id(move_close).is_running()) {
+              ESP_LOGW("flap", "Flap open refused: roof is moving");
+              return;
+            }
+            if (id(global_is_safe) == 0) {
+              ESP_LOGW("flap", "Flap open refused: safety monitor reports UNSAFE");
+              return;
+            }
+          }
+          id(flap_target) = target;
+          if (id(flap_move_retract).is_running()) return;  // already opening (target updated)
+          id(flap_move_retract).execute();
+
+  - id: flap_request_close        # extend: always allowed, the roof interlock just stalls it
+    parameters:
+      target: int
+    then:
+      - lambda: |-
+          if (!id(maintenance_mode).state && (id(move_open).is_running() || id(move_close).is_running())) {
+            ESP_LOGW("flap", "Flap close refused: roof is moving");
+            return;
+          }
+          id(flap_target) = target;
+          if (id(flap_move_extend).is_running()) return;   // already closing (target updated)
+          id(flap_move_extend).execute();
+
+  # ---- Combined roof + flap sequences ("Roof and Flap" cover, Alpaca, MQTT, automatic closes) ----
+  - id: seq_open
+    then:
+      - script.stop: seq_close
+      - script.execute: stop_flap
+      - cover.template.publish:
+          id: roof_all
+          current_operation: OPENING
+      - if:
+          condition:
+            binary_sensor.is_off: di1
+          then:
+            - script.execute: request_open
+            - script.wait: move_open
+      - if:
+          condition:
+            binary_sensor.is_on: di1
+          then:
+            - script.execute:
+                id: flap_request_open
+                target: -1
+            - script.wait: flap_move_retract
+            - if:
+                condition:
+                  lambda: 'return !id(flap_open_confirmed);'
+                then:
+                  - logger.log:
+                      level: ERROR
+                      format: "Open sequence: flap did not open fully"
+          else:
+            - logger.log:
+                level: ERROR
+                format: "Open sequence aborted: roof did not reach fully open (DI1)"
+      - cover.template.publish:
+          id: roof_all
+          current_operation: IDLE
+
+  - id: seq_close
+    then:
+      - script.stop: seq_open
+      - script.execute: stop_roof        # roof and flap never move together
+      - script.execute: stop_flap
+      - cover.template.publish:
+          id: roof_all
+          current_operation: CLOSING
+      # 1) Extend the flap until it is no longer moving (end of travel or roof interlock)
+      - script.execute:
+          id: flap_request_close
+          target: -1
+      - script.wait: flap_move_extend
+      # 2) Then close the roof
+      - if:
+          condition:
+            lambda: 'return id(flap_closed_confirmed);'
+          then:
+            - if:
+                condition:
+                  binary_sensor.is_off: di2
+                then:
+                  - script.execute: request_close
+                  - script.wait: move_close
+            - if:
+                condition:
+                  binary_sensor.is_off: di2
+                then:
+                  - logger.log:
+                      level: ERROR
+                      format: "Close sequence: roof did not reach fully closed (DI2)"
+          else:
+            - logger.log:
+                level: ERROR
+                format: "Close sequence aborted: flap close did not finish. Roof NOT closed!"
+      - cover.template.publish:
+          id: roof_all
+          current_operation: IDLE
+
+  - id: stop_all
+    then:
+      - script.stop: seq_open
+      - script.stop: seq_close
+      - script.execute: stop_roof
+      - script.execute: stop_flap
+      - cover.template.publish:
+          id: roof_all
+          current_operation: IDLE
 
   # ---- Automatic close when the safety monitor reports unsafe ----
   - id: enforce_safety
@@ -327,13 +681,14 @@ script:
             and:
               - lambda: 'return id(global_is_safe) == 0;'
               - switch.is_off: maintenance_mode
-              - binary_sensor.is_off: di2
+              # not already fully closed
+              - lambda: 'return !(id(di2).state && id(flap_closed_confirmed));'
               - not:
-                  script.is_running: move_close
+                  script.is_running: seq_close
           then:
             - if:
                 condition:
-                  lambda: 'return id(travel_fault) == 2;'
+                  lambda: 'return id(travel_fault) == 2 || id(flap_fault) == 2;'
                 then:
                   - logger.log:
                       level: ERROR
@@ -341,8 +696,8 @@ script:
                 else:
                   - logger.log:
                       level: WARN
-                      format: "Safety monitor UNSAFE: closing roof."
-                  - script.execute: request_close
+                      format: "Safety monitor UNSAFE: closing flap and roof."
+                  - script.execute: seq_close
 
   # ---- MQTT roof/command: open | close | stop ----
   - id: process_command
@@ -351,7 +706,7 @@ script:
           std::string cmd = id(mqtt_command_topic).state;
           for (auto &c : cmd) c = tolower(c);
           if (cmd == "stop" || cmd == "abort") {
-            id(stop_roof).execute();   // always honoured
+            id(stop_all).execute();    // always honoured
             return;
           }
           if (id(maintenance_mode).state) {
@@ -359,9 +714,9 @@ script:
             return;
           }
           if (cmd == "open") {
-            id(request_open).execute();
+            id(seq_open).execute();
           } else if (cmd == "close") {
-            id(request_close).execute();
+            if (!id(seq_close).is_running()) id(seq_close).execute();
           } else {
             ESP_LOGW("roof", "Unknown MQTT command '%s'", cmd.c_str());
           }
@@ -381,6 +736,18 @@ binary_sensor:
     id: roof_fault
     device_class: problem
     lambda: 'return id(travel_fault) != 0 || (id(di1).state && id(di2).state);'
+
+  - platform: template
+    name: "Flap Fault"
+    id: flap_fault_sensor
+    device_class: problem
+    lambda: 'return id(flap_fault) != 0;'
+
+  # Any roof or flap fault (reported to Alpaca as ShutterStatus = Error)
+  - platform: template
+    id: enclosure_fault
+    internal: true
+    lambda: 'return id(roof_fault).state || id(flap_fault_sensor).state;'
 
   - platform: gpio
     name: "Boot Button"
@@ -454,8 +821,13 @@ binary_sensor:
             condition:
               switch.is_off: maintenance_mode
             then:
-              - logger.log: "DI3 changed to Off. Auto-closing roof."
-              - script.execute: request_close
+              - logger.log: "DI3 changed to Off. Auto-closing flap and roof."
+              - if:
+                  condition:
+                    not:
+                      script.is_running: seq_close
+                  then:
+                    - script.execute: seq_close
 
   - platform: gpio
     id: di4
@@ -497,15 +869,58 @@ binary_sensor:
     filters:
       - delayed_on_off: 10ms
 
-  - platform: gpio
-    id: di8
-    name: "DI8"
+  # DI8 (GPIO11) is used by the flap pulse counter (see sensor:)
+
+sensor:
+  # Flap actuator hall-effect feedback on DI8 (GPIO11), counted in hardware (PCNT).
+  - platform: pulse_counter
+    id: flap_pulse_rate
+    internal: true
     pin:
       number: GPIO11
       mode: INPUT_PULLUP
-      inverted: true
+    count_mode:
+      rising_edge: INCREMENT
+      falling_edge: DISABLE
+    update_interval: 100ms
+    total:
+      id: flap_pulse_total
+      internal: true
+      on_value:
+        then:
+          - lambda: |-
+              if (std::isnan(x)) return;
+              const uint32_t total = (uint32_t) x;
+              const uint32_t delta = total - id(flap_last_total);
+              id(flap_last_total) = total;
+              if (delta == 0) return;
+              id(flap_last_pulse_ms) = millis();
+              id(flap_move_pulses) += delta;
+              // Direction comes from the flap direction relay: OFF = extend, ON = retract
+              int p = id(flap_pulses) + (id(relay7_gpio).state ? -(int) delta : (int) delta);
+              id(flap_pulses) = std::max(0, std::min(p, ${flap_full_travel_pulses} + ${flap_end_tolerance_pulses}));
+
+  - platform: template
+    name: "Flap Extended Length"
+    id: flap_extended_length
+    unit_of_measurement: "in"
+    accuracy_decimals: 2
+    icon: mdi:arrow-expand-horizontal
+    update_interval: 500ms
+    lambda: 'return id(flap_pulses) * ${flap_inches_per_pulse};'
     filters:
-      - delayed_on_off: 10ms
+      - delta: 0.01
+
+  - platform: template
+    name: "Flap Closed"
+    id: flap_closed_percent
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    icon: mdi:window-shutter
+    update_interval: 500ms
+    lambda: 'return std::min(100.0f, id(flap_pulses) * 100.0f / ${flap_full_travel_pulses});'
+    filters:
+      - delta: 1
 
 # buzzer
 output:
@@ -578,7 +993,7 @@ switch:
           condition:
             script.is_running: move_open
           then:
-            - script.execute: stop_roof
+            - script.execute: stop_all
 
   # "On" while a close move is in progress (including the start-up sequence).
   - platform: template
@@ -593,7 +1008,7 @@ switch:
           condition:
             script.is_running: move_close
           then:
-            - script.execute: stop_roof
+            - script.execute: stop_all
 
   - platform: gpio
     name: "Relay 3"
@@ -635,28 +1050,56 @@ switch:
         output: true
       inverted: false
 
+  # Flap Direction: OFF = EXTEND / close (NC contact); ON = RETRACT / open (NO contact)
   - platform: gpio
-    name: "Relay 7"
-    id: relay7
+    name: "Flap Direction (Internal)"
+    id: relay7_gpio
+    internal: true
     pin:
       pca9554: TCA9554_hub
       number: 6
       mode:
         output: true
       inverted: false
+    restore_mode: ALWAYS_OFF
 
+  # Flap Enable: OFF = actuator enabled via NC contact (fail-safe: extends/closes on power loss); ON = STOP
   - platform: gpio
-    name: "Relay 8"
-    id: relay8
+    name: "Flap Enable (Internal)"
+    id: relay8_gpio
+    internal: true
     pin:
       pca9554: TCA9554_hub
       number: 7
       mode:
         output: true
       inverted: false
+    restore_mode: ALWAYS_ON
 
-# Cover
+# Covers
 cover:
+  # 1) Fully automated roof + flap. This is the Alpaca Dome #0 shutter.
+  - platform: template
+    name: "Roof and Flap"
+    id: roof_all
+    device_class: awning
+    lambda: |-
+      if (id(di1).state && !id(di2).state && id(flap_open_confirmed)) return 1.0f;
+      if (id(di2).state && !id(di1).state && id(flap_closed_confirmed)) return 0.0f;
+      return 0.5f;
+    open_action:
+      - script.execute: seq_open
+    close_action:
+      - if:
+          condition:
+            not:
+              script.is_running: seq_close
+          then:
+            - script.execute: seq_close
+    stop_action:
+      - script.execute: stop_all
+
+  # 2) Rolling roof only
   - platform: template
     name: "Roof"
     id: roof_cover
@@ -676,7 +1119,38 @@ cover:
     close_action:
       - script.execute: request_close
     stop_action:
-      - script.execute: stop_roof
+      - script.execute: stop_all
+
+  # 3) Flap only. Position = fraction open (HA convention); see "Flap Closed" / "Flap Extended Length".
+  - platform: template
+    name: "Flap"
+    id: flap_cover
+    device_class: damper
+    has_position: true
+    lambda: |-
+      const int FULL = ${flap_full_travel_pulses}, TOL = ${flap_end_tolerance_pulses};
+      if (id(flap_open_confirmed)) return 1.0f;
+      if (id(flap_closed_confirmed) && id(flap_pulses) >= FULL - TOL) return 0.0f;
+      float open = 1.0f - (float) id(flap_pulses) / FULL;
+      return std::max(0.0f, std::min(1.0f, open));
+    open_action:
+      - script.execute:
+          id: flap_request_open
+          target: -1
+    close_action:
+      - script.execute:
+          id: flap_request_close
+          target: -1
+    stop_action:
+      - script.execute: stop_all
+    position_action:
+      - lambda: |-
+          const int FULL = ${flap_full_travel_pulses};
+          if (pos >= 0.995f) { id(flap_request_open).execute(-1); return; }
+          if (pos <= 0.005f) { id(flap_request_close).execute(-1); return; }
+          const int target = (int) lroundf((1.0f - pos) * FULL);   // target extension in pulses
+          if (target > id(flap_pulses)) id(flap_request_close).execute(target);
+          else if (target < id(flap_pulses)) id(flap_request_open).execute(target);
 
 # Virtual buttons
 button:

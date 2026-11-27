@@ -244,39 +244,36 @@ void AlpacaDome::process_commands_() {
     switch (cmd) {
       case Command::OPEN:
         ESP_LOGI(TAG, "Alpaca: OpenShutter");
-        this->open_switch_->turn_on();
+        this->cover_->make_call().set_command_open().perform();
         break;
       case Command::CLOSE:
         ESP_LOGI(TAG, "Alpaca: CloseShutter");
-        this->close_switch_->turn_on();
+        this->cover_->make_call().set_command_close().perform();
         break;
       case Command::STOP:
         ESP_LOGI(TAG, "Alpaca: Abort");
-        this->open_switch_->turn_off();
-        this->close_switch_->turn_off();
+        this->cover_->make_call().set_command_stop().perform();
         break;
     }
   }
 }
 
 void AlpacaDome::update_snapshot_() {
-  bool open_lim = this->open_limit_->state;
-  bool closed_lim = this->closed_limit_->state;
   bool fault = this->fault_sensor_ != nullptr && this->fault_sensor_->state;
 
   int s;
-  if (this->open_switch_->state) {
+  if (this->cover_->current_operation == cover::COVER_OPERATION_OPENING) {
     s = SHUTTER_OPENING;
-  } else if (this->close_switch_->state) {
+  } else if (this->cover_->current_operation == cover::COVER_OPERATION_CLOSING) {
     s = SHUTTER_CLOSING;
-  } else if (fault || (open_lim && closed_lim)) {
+  } else if (fault) {
     s = SHUTTER_ERROR;
-  } else if (open_lim) {
+  } else if (this->cover_->position == cover::COVER_OPEN) {
     s = SHUTTER_OPEN;
-  } else if (closed_lim) {
+  } else if (this->cover_->position == cover::COVER_CLOSED) {
     s = SHUTTER_CLOSED;
   } else {
-    s = SHUTTER_ERROR;  // stopped between limits
+    s = SHUTTER_ERROR;  // stopped part-way
   }
 
   int pending = this->pending_state_.load();
@@ -289,8 +286,6 @@ void AlpacaDome::update_snapshot_() {
   }
 
   this->shutter_state_ = s;
-  this->open_limit_state_ = open_lim;
-  this->closed_limit_state_ = closed_lim;
   this->maintenance_state_ = this->maintenance_switch_ != nullptr && this->maintenance_switch_->state;
   this->safe_state_ = this->safe_sensor_ == nullptr || this->safe_sensor_->state;
 }
@@ -446,7 +441,7 @@ esp_err_t AlpacaDome::handle_dome_(httpd_req_t *req, bool is_put, const std::str
     if (method == "connecting")
       return ok("false");
     if (method == "description")
-      return ok(json_str("ESPHome roll-off roof controller"));
+      return ok(json_str("ESPHome roll-off roof controller (roof + flap)"));
     if (method == "driverinfo")
       return ok(json_str("ESPHome alpaca_dome component, roll-off roof (shutter only)"));
     if (method == "driverversion")
@@ -524,9 +519,6 @@ esp_err_t AlpacaDome::handle_dome_(httpd_req_t *req, bool is_put, const std::str
       if (shutter == SHUTTER_CLOSED || shutter == SHUTTER_CLOSING)
         return ok();
     }
-    if (this->open_limit_state_ && this->closed_limit_state_)
-      return err(ERR_INVALID_OPERATION, "Both limit switches are active: check the roof sensors");
-
     this->pending_until_ = millis() + PENDING_HOLD_MS;
     this->pending_state_ = open ? SHUTTER_OPENING : SHUTTER_CLOSING;
     this->shutter_state_ = open ? SHUTTER_OPENING : SHUTTER_CLOSING;

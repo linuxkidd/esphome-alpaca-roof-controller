@@ -2,6 +2,7 @@
 
 #include "esphome/core/component.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
+#include "esphome/components/cover/cover.h"
 #include "esphome/components/switch/switch.h"
 
 #include <esp_http_server.h>
@@ -38,10 +39,7 @@ class AlpacaDome : public Component {
   void set_discovery(bool discovery) { this->discovery_ = discovery; }
   void set_device_name(const std::string &name) { this->device_name_ = name; }
   void set_location(const std::string &location) { this->location_ = location; }
-  void set_open_switch(switch_::Switch *s) { this->open_switch_ = s; }
-  void set_close_switch(switch_::Switch *s) { this->close_switch_ = s; }
-  void set_open_limit(binary_sensor::BinarySensor *s) { this->open_limit_ = s; }
-  void set_closed_limit(binary_sensor::BinarySensor *s) { this->closed_limit_ = s; }
+  void set_cover(cover::Cover *c) { this->cover_ = c; }
   void set_maintenance_switch(switch_::Switch *s) { this->maintenance_switch_ = s; }
   void set_safe_sensor(binary_sensor::BinarySensor *s) { this->safe_sensor_ = s; }
   void set_fault_sensor(binary_sensor::BinarySensor *s) { this->fault_sensor_ = s; }
@@ -69,10 +67,7 @@ class AlpacaDome : public Component {
   std::string device_name_;
   std::string location_;
   std::string unique_id_;
-  switch_::Switch *open_switch_{nullptr};
-  switch_::Switch *close_switch_{nullptr};
-  binary_sensor::BinarySensor *open_limit_{nullptr};
-  binary_sensor::BinarySensor *closed_limit_{nullptr};
+  cover::Cover *cover_{nullptr};
   switch_::Switch *maintenance_switch_{nullptr};
   binary_sensor::BinarySensor *safe_sensor_{nullptr};
   binary_sensor::BinarySensor *fault_sensor_{nullptr};
@@ -85,8 +80,6 @@ class AlpacaDome : public Component {
 
   // State snapshot written by loop(), read by the httpd task.
   std::atomic<int> shutter_state_{SHUTTER_ERROR};
-  std::atomic<bool> open_limit_state_{false};
-  std::atomic<bool> closed_limit_state_{false};
   std::atomic<bool> maintenance_state_{false};
   std::atomic<bool> safe_state_{true};
   // After a command is accepted, report the expected moving state until the switch catches up

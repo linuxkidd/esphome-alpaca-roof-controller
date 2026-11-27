@@ -4,12 +4,17 @@ Runs a dedicated ESP-IDF HTTP server (default port 11111) implementing the
 Alpaca Management API and the IDomeV3 interface (shutter only), plus the
 Alpaca UDP discovery responder on port 32227.
 
-All roof motion is delegated to the configured ESPHome switches, so every
-interlock defined in YAML (limits, safety, maintenance mode) still applies.
+The shutter maps onto a single ESPHome cover (e.g. a combined roof + flap
+sequence). All motion is delegated to that cover, so every interlock defined
+in YAML (limits, safety, maintenance mode) still applies.
+
+ShutterStatus is derived from the cover: OPENING/CLOSING from its current
+operation, otherwise position 1.0 = Open, 0.0 = Closed, anything else (or an
+active fault sensor) = Error.
 """
 
 import esphome.codegen as cg
-from esphome.components import binary_sensor, socket, switch
+from esphome.components import binary_sensor, cover, socket, switch
 from esphome.components.esp32 import include_builtin_idf_component
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_PORT
@@ -17,10 +22,7 @@ from esphome.const import CONF_ID, CONF_PORT
 DEPENDENCIES = ["network"]
 
 CONF_DISCOVERY = "discovery"
-CONF_OPEN_SWITCH = "open_switch"
-CONF_CLOSE_SWITCH = "close_switch"
-CONF_OPEN_LIMIT = "open_limit"
-CONF_CLOSED_LIMIT = "closed_limit"
+CONF_COVER = "cover"
 CONF_MAINTENANCE_SWITCH = "maintenance_switch"
 CONF_SAFE_SENSOR = "safe_sensor"
 CONF_FAULT_SENSOR = "fault_sensor"
@@ -47,10 +49,7 @@ CONFIG_SCHEMA = cv.All(
             cv.GenerateID(): cv.declare_id(AlpacaDome),
             cv.Optional(CONF_PORT, default=11111): cv.port,
             cv.Optional(CONF_DISCOVERY, default=True): cv.boolean,
-            cv.Required(CONF_OPEN_SWITCH): cv.use_id(switch.Switch),
-            cv.Required(CONF_CLOSE_SWITCH): cv.use_id(switch.Switch),
-            cv.Required(CONF_OPEN_LIMIT): cv.use_id(binary_sensor.BinarySensor),
-            cv.Required(CONF_CLOSED_LIMIT): cv.use_id(binary_sensor.BinarySensor),
+            cv.Required(CONF_COVER): cv.use_id(cover.Cover),
             cv.Optional(CONF_MAINTENANCE_SWITCH): cv.use_id(switch.Switch),
             cv.Optional(CONF_SAFE_SENSOR): cv.use_id(binary_sensor.BinarySensor),
             cv.Optional(CONF_FAULT_SENSOR): cv.use_id(binary_sensor.BinarySensor),
@@ -72,10 +71,7 @@ async def to_code(config):
     cg.add(var.set_device_name(config[CONF_DEVICE_NAME]))
     cg.add(var.set_location(config[CONF_LOCATION]))
 
-    cg.add(var.set_open_switch(await cg.get_variable(config[CONF_OPEN_SWITCH])))
-    cg.add(var.set_close_switch(await cg.get_variable(config[CONF_CLOSE_SWITCH])))
-    cg.add(var.set_open_limit(await cg.get_variable(config[CONF_OPEN_LIMIT])))
-    cg.add(var.set_closed_limit(await cg.get_variable(config[CONF_CLOSED_LIMIT])))
+    cg.add(var.set_cover(await cg.get_variable(config[CONF_COVER])))
     if CONF_MAINTENANCE_SWITCH in config:
         cg.add(
             var.set_maintenance_switch(
