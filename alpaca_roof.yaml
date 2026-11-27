@@ -20,7 +20,7 @@ substitutions:
   flap_end_tolerance_pulses: "142"    # ~1 in: how far from the expected end a stall may be and still count as "the end"
   flap_max_travel_time: 30s           # watchdog (normal full travel ~18 s at ~0.67 in/s, ~95 pulses/s)
   flap_stall_ms: "500"                # no pulses for this long while driven = flap is no longer moving
-  flap_start_grace_ms: "1000"         # ignore missing pulses for this long after the motor is enabled
+  flap_start_grace_ms: "500"          # ignore missing pulses for this long after the motor is enabled
 
   # Optional "flap clearance" zone sensor on DI4: ON for the whole stretch from ~12 in open to fully
   # open. Wire it so the input is energised ONLY when clear (broken wire = not clear).
