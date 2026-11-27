@@ -2,6 +2,38 @@ substitutions:
   device_name: "roof-control-1"
   device_comment: "WaveShare ESP32-S3-POE-ETH-8DI-8RO device"
   device_friendly: "Roof Control 1"
+  mqtt_broker: "172.16.122.2"
+
+  # Roof motion tuning
+  max_travel_time: 180s   # watchdog: stop the motor if the limit isn't reached in this time (normal travel ~2 min)
+  pre_move_delay: 1s      # stopped time before every move: the buzzer warning sounds and the
+                          # motor spins down before the direction relay changes
+  # ~0.9 s high-pitched alternating "warble" played at the start of pre_move_delay
+  move_alert_tune: "roof_alert:d=16,o=7,b=200:e,c,e,c,e,c,p,e,c,e,c,e"
+
+  # Safety monitor: treat as UNSAFE if no safety/issafe message arrives for this many seconds
+  safety_timeout_s: "120"
+
+# ---------------------------------------------------------------------------
+# Wiring summary
+#   Relay 1 (Movement Enable): OFF = motor enabled via NC contact; ON = STOP.
+#   Relay 2 (Direction):       ON  = OPEN (NO contact);  OFF = CLOSE (NC contact).
+#   Buzzer: sounds an alert for pre_move_delay before every move (manual or automatic).
+#   DI1 = roof fully OPEN limit, DI2 = roof fully CLOSED limit.
+#   DI3 = going OFF triggers an automatic close (unless in maintenance mode).
+#
+# Motion rules
+#   * The limit switches are never bypassed: a move toward an active limit is
+#     refused, and reaching a limit always stops the motor.
+#   * Opening requires the safety monitor to report SAFE, unless Maintenance
+#     Mode is on (an operator is in charge).
+#   * Maintenance Mode disables all automatic and remote behaviour: the safety
+#     auto-close, the DI3 auto-close, MQTT commands and Alpaca open/close.
+#     The HA cover and switches keep working.
+#   * Every move has a travel watchdog (max_travel_time). If it trips, the
+#     motor is stopped and "Roof Fault" turns on until the next command or limit.
+#     A timed-out close is not retried automatically by the safety logic.
+# ---------------------------------------------------------------------------
 
 esphome:
   name: ${device_name}
@@ -12,6 +44,12 @@ esphome:
   on_boot:
     then:
       - pcf85063.read_time
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [alpaca_dome]
 
 # Waveshare ESP32-S3-ETH-8DI-8RO uses ESP32-S3-WROOM-1U-N16R8
 # -> 16 MB flash
@@ -33,6 +71,9 @@ logger:
 api:
   encryption:
     key: !secret encryption_key
+  # The roof must keep working (MQTT / Alpaca / local inputs) without Home Assistant,
+  # so don't reboot when no HA client is connected.
+  reboot_timeout: 0s
   actions:
     # Ability to command the buzzer from Home Assistant
     - action: rtttl_play
@@ -47,30 +88,35 @@ ota:
   - platform: esphome
     password: !secret ota_password
 
-wifi:
-  ssid: !secret wifi_ssid
-  password: !secret wifi_password
-
-  # Enable AP when WiFi connection fails
-  ap:
-    ssid: ${device_name} AP
-    password: !secret fallback_wifi_hotspot_password
-
-captive_portal:
+# Ethernet (W5500 over SPI). Mutually exclusive with WiFi.
+ethernet:
+  type: W5500
+  clk_pin: GPIO15
+  mosi_pin: GPIO13
+  miso_pin: GPIO14
+  cs_pin: GPIO16
+  interrupt_pin: GPIO12
 
 globals:
+  # 1 = safe, 0 = unsafe. Boots as safe; goes unsafe if updates stop (see safety_timeout_s).
   - id: global_is_safe
     type: int
     initial_value: '1'
+  # millis() of the last valid safety/issafe message
+  - id: last_safety_ms
+    type: uint32_t
+    initial_value: '0'
+  # Travel watchdog fault: 0 = none, 1 = open timed out, 2 = close timed out
+  - id: travel_fault
+    type: int
+    initial_value: '0'
 
 text_sensor:
-  - platform: wifi_info
+  - platform: ethernet_info
     ip_address:
       name: "${device_name} - IP Address"
-    ssid:
-      name: "${device_name} - Wi-Fi SSID"
-    bssid:
-      name: "${device_name} - Wi-Fi BSSID"
+    mac_address:
+      name: "${device_name} - MAC Address"
   - platform: version
     name: "${device_name} - ESPHome Version"
     hide_timestamp: true
@@ -81,49 +127,21 @@ text_sensor:
       then:
         - script.execute: process_command
 
-# Ethernet configuration - mutually exclusive with WiFi!
-#ethernet:
-#  type: W5500
-#  clk_pin: GPIO15
-#  mosi_pin: GPIO13
-#  miso_pin: GPIO14
-#  cs_pin: GPIO16
-#  interrupt_pin: GPIO12
-#text_sensor:
-#  - platform: ethernet_info
-#    ip_address:
-#      name: "${device_name} - IP Address"
-#      address_0:
-#        name: "${device_name} - IP Address 0"
-#      address_1:
-#        name: "${device_name} - IP Address 1"
-#      address_2:
-#        name: "${device_name} - IP Address 2"
-#      address_3:
-#        name: "${device_name} - IP Address 3"
-#      address_4:
-#        name: "${device_name} - IP Address 4"
-#    dns_address:
-#      name: "${device_name} - DNS Address"
-#    mac_address:
-#      name: "${device_name} - MAC Address"
-
-# Enable Web server
+# Enable Web server (ESPHome UI only; Alpaca runs on its own port below)
 web_server:
   port: 80
 
-includes:
-  - alpaca_api.h
-
-custom_component:
-  - lambda: |-
-      setup_alpaca_api(
-        esphome::web_server_base::global_web_server_base->get_server(),
-        id(relay1),
-        id(relay2),
-        id(roof_cover)
-      );
-      return nullptr;
+# ASCOM Alpaca Dome (roll-off roof) server + UDP discovery
+alpaca_dome:
+  port: 11111
+  device_name: ${device_friendly}
+  open_switch: relay1
+  close_switch: relay2
+  open_limit: di1
+  closed_limit: di2
+  maintenance_switch: maintenance_mode
+  safe_sensor: safety_ok
+  fault_sensor: roof_fault
 
 # I2C bus
 i2c:
@@ -159,26 +177,149 @@ time:
     id: pcf85063_time
 
 mqtt:
-  broker: "172.16.122.2"
+  broker: ${mqtt_broker}
   # username: "your_username"
   # password: "your_password"
   on_json_message:
     - topic: safety/issafe
       then:
         - lambda: |-
-            if (x["issafe"].is<JsonObject>()) {
-              int safe_val = x["issafe"]["issafe"] | 1;
-              id(global_is_safe) = safe_val;
-              id(enforce_safety).execute();
+            // Accept {"issafe": true|false|0|1} or {"issafe": {"issafe": true|false|0|1}}
+            JsonVariantConst outer = x["issafe"];
+            JsonVariantConst v = outer.is<JsonObjectConst>() ? outer["issafe"] : outer;
+            int safe_val;
+            if (v.is<bool>()) {
+              safe_val = v.as<bool>() ? 1 : 0;
+            } else if (v.is<int>()) {
+              safe_val = v.as<int>() != 0 ? 1 : 0;
+            } else {
+              ESP_LOGW("safety", "Ignoring malformed safety/issafe payload");
+              return;
             }
+            if (safe_val != id(global_is_safe)) {
+              ESP_LOGI("safety", "Safety monitor now reports %s", safe_val ? "SAFE" : "UNSAFE");
+            }
+            id(global_is_safe) = safe_val;
+            id(last_safety_ms) = millis();
+            id(enforce_safety).execute();
 
 interval:
   - interval: 15s
     then:
+      - lambda: |-
+          if (id(global_is_safe) != 0 &&
+              millis() - id(last_safety_ms) > ${safety_timeout_s} * 1000UL) {
+            ESP_LOGW("safety", "No safety/issafe update for %s s: treating as UNSAFE", "${safety_timeout_s}");
+            id(global_is_safe) = 0;
+          }
       - script.execute: enforce_safety
-      - script.execute: publish_individual_states
 
 script:
+  # ---- Low-level motion. Only these scripts ever release the Movement Enable relay. ----
+  - id: move_open
+    then:
+      - script.stop: move_close
+      - lambda: 'id(travel_fault) = 0;'
+      - switch.turn_on: relay1_gpio      # STOP
+      - cover.template.publish:
+          id: roof_cover
+          current_operation: OPENING
+      - rtttl.play:
+          id: rtttl_buzzer
+          rtttl: "${move_alert_tune}"
+      - delay: ${pre_move_delay}         # audible warning before the roof moves
+      - switch.turn_on: relay2_gpio      # direction = OPEN
+      - delay: 200ms
+      - if:
+          condition:
+            binary_sensor.is_on: di1     # limit arrived while we were preparing
+          then:
+            - switch.turn_on: relay1_gpio    # stay stopped
+            - cover.template.publish:
+                id: roof_cover
+                current_operation: IDLE
+          else:
+            - switch.turn_off: relay1_gpio   # GO
+            - delay: ${max_travel_time}
+            # Still running: the open limit was never reached.
+            - switch.turn_on: relay1_gpio
+            - lambda: 'id(travel_fault) = 1;'
+            - logger.log:
+                level: ERROR
+                format: "Roof OPEN timed out after ${max_travel_time}: DI1 never reached. Motor stopped."
+            - cover.template.publish:
+                id: roof_cover
+                current_operation: IDLE
+
+  - id: move_close
+    then:
+      - script.stop: move_open
+      - lambda: 'id(travel_fault) = 0;'
+      - switch.turn_on: relay1_gpio      # STOP
+      - cover.template.publish:
+          id: roof_cover
+          current_operation: CLOSING
+      - rtttl.play:
+          id: rtttl_buzzer
+          rtttl: "${move_alert_tune}"
+      - delay: ${pre_move_delay}         # audible warning before the roof moves
+      - switch.turn_off: relay2_gpio     # direction = CLOSE
+      - delay: 200ms
+      - if:
+          condition:
+            binary_sensor.is_on: di2
+          then:
+            - switch.turn_on: relay1_gpio    # stay stopped
+            - cover.template.publish:
+                id: roof_cover
+                current_operation: IDLE
+          else:
+            - switch.turn_off: relay1_gpio   # GO
+            - delay: ${max_travel_time}
+            - switch.turn_on: relay1_gpio
+            - lambda: 'id(travel_fault) = 2;'
+            - logger.log:
+                level: ERROR
+                format: "Roof CLOSE timed out after ${max_travel_time}: DI2 never reached. Motor stopped."
+            - cover.template.publish:
+                id: roof_cover
+                current_operation: IDLE
+
+  - id: stop_roof
+    then:
+      - script.stop: move_open
+      - script.stop: move_close
+      - switch.turn_on: relay1_gpio      # STOP
+      - cover.template.publish:
+          id: roof_cover
+          current_operation: IDLE
+
+  # ---- Requests: apply interlocks, then start the motion script. ----
+  - id: request_open
+    then:
+      - lambda: |-
+          if (id(move_open).is_running()) return;  // already opening
+          if (id(di1).state) {
+            ESP_LOGW("roof", "Open ignored: open limit (DI1) already active");
+            return;
+          }
+          if (id(global_is_safe) == 0 && !id(maintenance_mode).state) {
+            ESP_LOGW("roof", "Open refused: safety monitor reports UNSAFE (Maintenance Mode overrides)");
+            return;
+          }
+          id(move_open).execute();
+
+  - id: request_close
+    then:
+      - lambda: |-
+          if (id(move_close).is_running()) return;  // already closing
+          if (id(di2).state) {
+            ESP_LOGW("roof", "Close ignored: closed limit (DI2) already active");
+            return;
+          }
+          id(move_close).execute();
+
+  # ---- Automatic close when the safety monitor reports unsafe ----
   - id: enforce_safety
     then:
       - if:
@@ -187,102 +328,59 @@ script:
               - lambda: 'return id(global_is_safe) == 0;'
               - switch.is_off: maintenance_mode
               - binary_sensor.is_off: di2
+              - not:
+                  script.is_running: move_close
           then:
-            - logger.log: "Safety is 0! Enforcing roof close."
-            - switch.turn_off: relay1
-            - switch.turn_on: relay2
+            - if:
+                condition:
+                  lambda: 'return id(travel_fault) == 2;'
+                then:
+                  - logger.log:
+                      level: ERROR
+                      format: "UNSAFE but the last close timed out: not retrying. Check the roof!"
+                else:
+                  - logger.log:
+                      level: WARN
+                      format: "Safety monitor UNSAFE: closing roof."
+                  - script.execute: request_close
 
+  # ---- MQTT roof/command: open | close | stop ----
   - id: process_command
     then:
-      - if:
-          condition:
-            switch.is_off: maintenance_mode
-          then:
-            - if:
-                condition:
-                  lambda: 'return id(mqtt_command_topic).state == "open";'
-                then:
-                  - switch.turn_on: relay1
-            - if:
-                condition:
-                  lambda: 'return id(mqtt_command_topic).state == "close";'
-                then:
-                  - switch.turn_on: relay2
-
-  - id: publish_individual_states
-    then:
-      # --- Digital Inputs ---
-      - mqtt.publish:
-          topic: "${device_name}/binary_sensor/di1/state"
-          payload: !lambda 'return id(di1).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/binary_sensor/di2/state"
-          payload: !lambda 'return id(di2).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/binary_sensor/di3/state"
-          payload: !lambda 'return id(di3).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/binary_sensor/di4/state"
-          payload: !lambda 'return id(di4).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/binary_sensor/di5/state"
-          payload: !lambda 'return id(di5).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/binary_sensor/di6/state"
-          payload: !lambda 'return id(di6).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/binary_sensor/di7/state"
-          payload: !lambda 'return id(di7).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/binary_sensor/di8/state"
-          payload: !lambda 'return id(di8).state ? "ON" : "OFF";'
-
-      # --- Hardware Relays ---
-      - mqtt.publish:
-          topic: "${device_name}/switch/relay_1/state"
-          payload: !lambda 'return id(relay1_gpio).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/switch/relay_2/state"
-          payload: !lambda 'return id(relay2_gpio).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/switch/relay_3/state"
-          payload: !lambda 'return id(relay3).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/switch/relay_4/state"
-          payload: !lambda 'return id(relay4).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/switch/relay_5/state"
-          payload: !lambda 'return id(relay5).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/switch/relay_6/state"
-          payload: !lambda 'return id(relay6).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/switch/relay_7/state"
-          payload: !lambda 'return id(relay7).state ? "ON" : "OFF";'
-      - mqtt.publish:
-          topic: "${device_name}/switch/relay_8/state"
-          payload: !lambda 'return id(relay8).state ? "ON" : "OFF";'
-
-      # --- System Modes ---
-      - mqtt.publish:
-          topic: "${device_name}/switch/maintenance_mode/state"
-          payload: !lambda 'return id(maintenance_mode).state ? "ON" : "OFF";'
-
-      # --- Cover State ---
-      - mqtt.publish:
-          topic: "${device_name}/cover/roof/state"
-          payload: !lambda |-
-            if (id(roof_cover).position == 1.0) {
-              return "OPEN";
-            } else if (id(roof_cover).position == 0.0) {
-              return "CLOSED";
-            } else {
-              return "PARTIAL";
-            }
+      - lambda: |-
+          std::string cmd = id(mqtt_command_topic).state;
+          for (auto &c : cmd) c = tolower(c);
+          if (cmd == "stop" || cmd == "abort") {
+            id(stop_roof).execute();   // always honoured
+            return;
+          }
+          if (id(maintenance_mode).state) {
+            ESP_LOGW("roof", "MQTT command '%s' ignored: Maintenance Mode is on", cmd.c_str());
+            return;
+          }
+          if (cmd == "open") {
+            id(request_open).execute();
+          } else if (cmd == "close") {
+            id(request_close).execute();
+          } else {
+            ESP_LOGW("roof", "Unknown MQTT command '%s'", cmd.c_str());
+          }
 
 binary_sensor:
   - platform: status
     name: "Status"
+
+  - platform: template
+    name: "Safety Monitor Safe"
+    id: safety_ok
+    # ON = safe. (No device_class: HA's "safety" class treats ON as unsafe.)
+    lambda: 'return id(global_is_safe) == 1;'
+
+  - platform: template
+    name: "Roof Fault"
+    id: roof_fault
+    device_class: problem
+    lambda: 'return id(travel_fault) != 0 || (id(di1).state && id(di2).state);'
 
   - platform: gpio
     name: "Boot Button"
@@ -309,12 +407,16 @@ binary_sensor:
       - delayed_on_off: 10ms
     on_press:
       then:
+        - lambda: 'id(travel_fault) = 0;'
         - if:
             condition:
-              switch.is_on: relay1
+              or:
+                - script.is_running: move_open
+                # Defensive: motor enabled in the OPEN direction by any means
+                - lambda: 'return !id(relay1_gpio).state && id(relay2_gpio).state;'
             then:
-              - logger.log: "DI1 limit reached. Halting movement."
-              - switch.turn_off: relay1
+              - logger.log: "Open limit (DI1) reached. Stopping."
+              - script.execute: stop_roof
 
   - platform: gpio
     id: di2
@@ -327,12 +429,15 @@ binary_sensor:
       - delayed_on_off: 10ms
     on_press:
       then:
+        - lambda: 'id(travel_fault) = 0;'
         - if:
             condition:
-              switch.is_on: relay2
+              or:
+                - script.is_running: move_close
+                - lambda: 'return !id(relay1_gpio).state && !id(relay2_gpio).state;'
             then:
-              - logger.log: "DI2 limit reached. Halting movement."
-              - switch.turn_off: relay2
+              - logger.log: "Closed limit (DI2) reached. Stopping."
+              - script.execute: stop_roof
 
   - platform: gpio
     id: di3
@@ -347,12 +452,10 @@ binary_sensor:
       then:
         - if:
             condition:
-              and:
-                - switch.is_off: maintenance_mode
-                - binary_sensor.is_off: di2
+              switch.is_off: maintenance_mode
             then:
               - logger.log: "DI3 changed to Off. Auto-closing roof."
-              - switch.turn_on: relay2
+              - script.execute: request_close
 
   - platform: gpio
     id: di4
@@ -449,6 +552,7 @@ switch:
     restore_mode: ALWAYS_ON
 
   # Direction: ON = OPEN (NO contact); OFF = CLOSE (NC contact)
+  # Direction is irrelevant while stopped, so don't wear flash restoring it.
   - platform: gpio
     name: "Direction (Internal)"
     id: relay2_gpio
@@ -459,51 +563,37 @@ switch:
       mode:
         output: true
       inverted: false
-    restore_mode: RESTORE_DEFAULT_OFF
+    restore_mode: ALWAYS_OFF
 
+  # "On" while an open move is in progress (including the start-up sequence).
   - platform: template
     name: "Roof Open"
     id: relay1
-    lambda: |-
-      return (!id(relay1_gpio).state && id(relay2_gpio).state);
+    restore_mode: DISABLED
+    lambda: 'return id(move_open).is_running();'
     turn_on_action:
+      - script.execute: request_open
+    turn_off_action:
       - if:
           condition:
-            or:
-              - binary_sensor.is_off: di1
-              - switch.is_on: maintenance_mode
+            script.is_running: move_open
           then:
-            - switch.turn_on: relay1_gpio
-            - delay: 200ms
-            - switch.turn_on: relay2_gpio
-            - delay: 200ms
-            - switch.turn_off: relay1_gpio
-          else:
-            - logger.log: "Roof Open ignored: DI1 limit reached"
-    turn_off_action:
-      - switch.turn_on: relay1_gpio
+            - script.execute: stop_roof
 
+  # "On" while a close move is in progress (including the start-up sequence).
   - platform: template
     name: "Roof Close"
     id: relay2
-    lambda: |-
-      return (!id(relay1_gpio).state && !id(relay2_gpio).state);
+    restore_mode: DISABLED
+    lambda: 'return id(move_close).is_running();'
     turn_on_action:
+      - script.execute: request_close
+    turn_off_action:
       - if:
           condition:
-            or:
-              - binary_sensor.is_off: di2
-              - switch.is_on: maintenance_mode
+            script.is_running: move_close
           then:
-            - switch.turn_on: relay1_gpio
-            - delay: 200ms
-            - switch.turn_off: relay2_gpio
-            - delay: 200ms
-            - switch.turn_off: relay1_gpio
-          else:
-            - logger.log: "Roof Close ignored: DI2 limit reached"
-    turn_off_action:
-      - switch.turn_on: relay1_gpio
+            - script.execute: stop_roof
 
   - platform: gpio
     name: "Relay 3"
@@ -571,9 +661,10 @@ cover:
     name: "Roof"
     id: roof_cover
     device_class: awning
-    assumed_state: true
     lambda: |-
-      if (id(di1).state) {
+      if (id(di1).state && id(di2).state) {
+        return 0.5;  // both limits active: sensor fault, report as partial
+      } else if (id(di1).state) {
         return 1.0;
       } else if (id(di2).state) {
         return 0.0;
@@ -581,12 +672,11 @@ cover:
         return 0.5;
       }
     open_action:
-      - switch.turn_on: relay1
+      - script.execute: request_open
     close_action:
-      - switch.turn_on: relay2
+      - script.execute: request_close
     stop_action:
-      - switch.turn_off: relay1
-      - switch.turn_off: relay2
+      - script.execute: stop_roof
 
 # Virtual buttons
 button:
