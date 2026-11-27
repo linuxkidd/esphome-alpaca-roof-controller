@@ -196,7 +196,92 @@ The controller is also an ASCOM **ObservingConditions** and **SafetyMonitor**, f
 **`http://<device-ip>:11111/setup`** and choose *Weather & safety configuration* (protected by
 `alpaca_setup_password`). The configuration is stored in flash and survives reboots and reflashing.
 
-### Parameters
+### Step-by-step setup
+
+The screenshots below use sample entries for illustration. Substitute your own MQTT topics,
+JSON fields and set points.
+
+#### 1. Open the page
+
+On a fresh device the page is empty, and the monitor reports **UNSAFE: "No safety rules configured"**.
+The roof stays closed until at least one rule exists (Maintenance Mode overrides this).
+
+![Empty weather & safety page](docs/images/01-empty.png)
+
+The **default return-to-safe grace** (1800 s = 30 min) applies to any rule whose own grace is blank.
+
+#### 2. Add a parameter and its MQTT sources
+
+Click **+ Add parameter** and fill in the top row:
+
+| Field | Sample | Notes |
+|---|---|---|
+| Name | `Wind Speed` | Shown in Home Assistant and the Alpaca sensor description |
+| ID | `wind_speed` | Filled in from the name; lower-case letters, digits and `_`. Changing it later creates a new HA entity |
+| Unit | `mph` | The unit **after** conversion. Also sets the HA device class |
+| Decimals | `1` | Display / publish precision |
+| Combine | `max` | How fresh sources are combined: `median`, `min` or `max` |
+| ObservingConditions | `WindSpeed [m/s]` | Optional. The value is converted from mph to m/s for Alpaca automatically |
+
+Then add one row per MQTT source. In the sample, wind speed comes from two redundant sensors:
+
+| MQTT topic | JSON path | Conversion | Calibration + | Stale (s) | Example payload |
+|---|---|---|---|---|---|
+| `weather/station/json` | `wind.speed_kmh` | km/h to mph | `0` | `300` | `{"wind":{"speed_kmh":14.0},"temp_f":52.9,"humidity":70,"rain":{"raining":false}}` |
+| `roof/anemometer/mph` | *(blank)* | None | `0.5` | `120` | `5.5` |
+
+- **JSON path:** leave it blank when the payload is just a number (or `ON`/`OFF`/`true`/`false`).
+  Otherwise use dots for objects and `[n]` for arrays, for example `data[0].t`.
+- **Conversion** is applied first, then the **calibration offset** is added. Here the anemometer
+  reads 0.5 mph low, so +0.5 corrects it.
+- **Stale (s)** is per source: if that topic hasn't sent a valid value for this long, it's left out.
+  One source can be shared by several parameters, as `weather/station/json` is in the samples.
+
+![Adding the Wind Speed parameter with two sources](docs/images/02-add-parameter.png)
+
+Click **Save & apply** (top right). The configuration is checked before it's saved; any problem,
+such as a unit that can't be converted to the ASCOM unit, is shown next to the button.
+
+#### 3. Check the live values
+
+After saving, each parameter shows its combined value and how many sources are fresh (for example
+`1/2`), and each source shows its latest converted value, age and state:
+
+![Live values: one wind source stale, three temperature sources combined by median](docs/images/03-parameters-live.png)
+
+In the sample, the anemometer has gone **stale** (433 s since its last message, limit 120 s), so
+Wind Speed uses the weather station alone. Temperature is the **median** of three sensors: a
+weather station in °F (converted to °C), a BME280 with a −0.3 °C calibration, and a Zigbee sensor.
+The page refreshes every 2 seconds.
+
+#### 4. Add safety rules
+
+Under **Safety rules**, click **+ Add rule**, pick the parameter, the comparison and the set point.
+Each rule describes when conditions are **unsafe**:
+
+| Rule | Parameter | Unsafe when | Set point | Grace (s) |
+|---|---|---|---|---|
+| High wind | Wind Speed | `>` | `25` | `900` (15 min) |
+| Rain | Rain (rain sensor `ON`/`OFF` = 1/0, `max` of two sensors) | `==` | `1` | `3600` (1 h) |
+| Humidity / dew risk | Humidity | `>=` | `90` | blank = default (30 min) |
+| Cloudy | Sky − Ambient (cloud sensor) | `>` | `-15` | `600` (10 min) |
+
+![Safety rules, all safe](docs/images/04-safety-rules.png)
+
+Click **Save & apply** again.
+
+#### 5. How it looks when conditions turn bad
+
+A rule goes **unsafe** as soon as its value crosses the set point. When the value recovers it shows
+**grace** with a countdown, and only returns to **safe** after staying good for its whole grace period.
+The header lists the reasons, and the roof closes while anything is unsafe:
+
+![Unsafe: high wind, and Cloudy still in its grace period](docs/images/05-unsafe.png)
+
+The same states appear in Home Assistant (*Safety: High wind* and so on, plus *Safety Unsafe
+Reasons*) and over Alpaca (*SafetyMonitor* `IsSafe`).
+
+### Reference: parameters
 
 A parameter is one measured quantity, such as wind speed. For each one you set:
 
@@ -214,7 +299,7 @@ A parameter is one measured quantity, such as wind speed. For each one you set:
 - Optionally, an **ObservingConditions property** to report it over Alpaca. Values are converted to
   the ASCOM unit automatically (for example mph to m/s, °F to °C).
 
-### Safety rules
+### Reference: safety rules
 
 Each rule reads **unsafe when** *parameter* `>` / `>=` / `<` / `<=` / `==` / `!=` *set point*.
 
@@ -347,6 +432,7 @@ components/alpaca_dome/        ASCOM Alpaca Dome server (external component)
   alpaca_dome.h / .cpp         HTTP server, Management, Dome / ObservingConditions / SafetyMonitor API, discovery
   weather_safety.h / .cpp      MQTT weather parameters, safety rules, HA discovery, NVS storage
   web_ui.h                     weather & safety setup page
+docs/images/                   README screenshots
 ```
 
 ## License

@@ -21,9 +21,15 @@ main{max-width:1180px;margin:0 auto;padding:6px 18px 60px}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px 14px;margin:10px 0}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
 label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:3px}
-input,select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:5px 7px;min-width:0}
+input,select{font:inherit;font-size:14px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:5px 7px;min-width:0}
 input[type=number]{width:96px}.w-topic{width:260px}.w-path{width:150px}.w-name{width:190px}.w-id{width:140px}
-table{border-collapse:collapse;width:100%;margin-top:8px}th,td{text-align:left;padding:4px 5px;border-top:1px solid var(--bd);vertical-align:middle}
+table{border-collapse:collapse;width:100%;margin-top:8px;table-layout:fixed}
+.src input,.src select,.rules input,.rules select{width:100%}
+.src th:nth-child(1){width:27%}.src th:nth-child(2){width:15%}.src th:nth-child(3){width:21%}.src th:nth-child(4){width:10%}
+.src th:nth-child(5){width:9%}.src th:nth-child(6){width:14%}.src th:nth-child(7){width:44px}
+.rules th:nth-child(1){width:19%}.rules th:nth-child(2){width:14%}.rules th:nth-child(3){width:17%}.rules th:nth-child(4){width:10%}
+.rules th:nth-child(5){width:11%}.rules th:nth-child(6){width:11%}.rules th:nth-child(7){width:12%}.rules th:nth-child(8){width:44px}
+td.live{overflow:hidden;text-overflow:ellipsis}th,td{text-align:left;padding:4px 5px;border-top:1px solid var(--bd);vertical-align:middle}
 th{font-size:12px;color:var(--mut);font-weight:500}
 button{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:5px;padding:5px 10px;cursor:pointer}
 button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
@@ -49,7 +55,7 @@ Map a parameter to an ObservingConditions property to report it over Alpaca (con
 <div id="params"></div><button id="addParam">+ Add parameter</button>
 <h2>Safety rules</h2>
 <p class="hint">Each rule: <b>unsafe when</b> parameter &lt;comparison&gt; set point. Leave grace blank to use the default.</p>
-<div class="card"><table><thead><tr><th>Name</th><th>ID</th><th>Parameter</th><th>Unsafe when</th><th>Set point</th><th>Grace (s)</th><th>Status</th><th></th></tr></thead>
+<div class="card"><table class="rules"><thead><tr><th>Name</th><th>ID</th><th>Parameter</th><th>Unsafe when</th><th>Set point</th><th>Grace (s)</th><th>Status</th><th></th></tr></thead>
 <tbody id="rules"></tbody></table><button id="addRule" style="margin-top:8px">+ Add rule</button></div>
 </main>
 <script>
@@ -92,7 +98,7 @@ function render(){
     el('label',{},'ObservingConditions',ocSel),
     el('span',{className:'live',id:`par_${pi}`,style:'margin-left:auto;font-size:16px'},''),
     el('button',{className:'del',on:{click:()=>{if(confirm('Remove '+(p.name||'parameter')+'?')){CFG.params.splice(pi,1);render()}}}},'Remove')),
-   el('table',{},el('thead',{},el('tr',{},...['MQTT topic','JSON path','Conversion','Calibration +','Stale (s)','Latest',''].map(h=>el('th',{},h)))),tb),
+   el('table',{className:'src'},el('thead',{},el('tr',{},...['MQTT topic','JSON path','Conversion','Calibration +','Stale (s)','Latest',''].map(h=>el('th',{},h)))),tb),
    el('button',{style:'margin-top:6px',on:{click:()=>{p.sources.push({topic:'',path:'',conv:'none',mult:1,add:0,cal:0,stale_s:300});render()}}},'+ Add source')));
  });
  renderRules();updateLive();
