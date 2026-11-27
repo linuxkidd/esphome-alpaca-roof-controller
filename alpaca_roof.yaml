@@ -166,6 +166,9 @@ globals:
   # Flap fault: 0 = none, 1 = open timed out, 2 = close timed out (still pulsing),
   #             3 = stopped opening early (obstruction?), 4 = stopped closing early with the roof open
   #             (obstruction?), 5 = no feedback pulses while opening (jammed / interlocked / DI8 fault)
+  # Faults 3-5 are short-travel warnings based on pulse count: they show in HA ("Flap Fault"), but the
+  # flap is still reported in its intended state (open/closed) and they do NOT make Alpaca report Error.
+  # Faults 1-2 (watchdog timeouts) are real errors and do.
   - id: flap_fault
     type: int
     initial_value: '0'
@@ -534,13 +537,15 @@ script:
               id(flap_open_confirmed) = true;
             } else {
               id(flap_fault) = 5;
-              ESP_LOGE("flap", "No DI8 feedback pulses while opening: flap jammed, interlocked, or sensor fault");
+              id(flap_open_confirmed) = true;   // report as intended (open); warning only
+              ESP_LOGW("flap", "No DI8 feedback pulses while opening: flap jammed, interlocked, or sensor fault");
             }
           } else if (id(flap_pulses) <= TOL) {
             id(flap_pulses) = 0;            // recalibrate at full retraction
             id(flap_open_confirmed) = true;
           } else {
             id(flap_fault) = 3;
+            id(flap_open_confirmed) = true;     // report as intended (open); warning only
             ESP_LOGW("flap", "Flap stopped opening %.2f in from fully open (obstruction?)", id(flap_pulses) * IPP);
           }
       - cover.template.publish:
@@ -750,11 +755,14 @@ binary_sensor:
     device_class: problem
     lambda: 'return id(flap_fault) != 0;'
 
-  # Any roof or flap fault (reported to Alpaca as ShutterStatus = Error)
+  # Faults reported to Alpaca as ShutterStatus = Error: roof faults, flap watchdog timeouts and
+  # clearance-sensor disagreement. Flap short-travel warnings (flap_fault 3-5) are excluded.
   - platform: template
     id: enclosure_fault
     internal: true
-    lambda: 'return id(roof_fault).state || id(flap_fault_sensor).state || id(flap_clearance_fault).state;'
+    lambda: |-
+      const bool flap_timeout = id(flap_fault) == 1 || id(flap_fault) == 2;
+      return id(roof_fault).state || flap_timeout || id(flap_clearance_fault).state;
 
   # Roof open far enough for the flap to move freely.
   - platform: template
@@ -1162,9 +1170,9 @@ cover:
     device_class: damper
     has_position: true
     lambda: |-
-      const int FULL = ${flap_full_travel_pulses}, TOL = ${flap_end_tolerance_pulses};
-      if (id(flap_open_confirmed)) return 1.0f;
-      if (id(flap_closed_confirmed) && id(flap_pulses) >= FULL - TOL) return 0.0f;
+      const int FULL = ${flap_full_travel_pulses};
+      if (id(flap_open_confirmed)) return 1.0f;       // intended open, even if travel looked short
+      if (id(flap_closed_confirmed)) return 0.0f;     // intended closed, even if travel looked short
       float open = 1.0f - (float) id(flap_pulses) / FULL;
       return std::max(0.0f, std::min(1.0f, open));
     open_action:
