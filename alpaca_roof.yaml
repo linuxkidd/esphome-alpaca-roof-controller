@@ -22,6 +22,12 @@ substitutions:
   flap_stall_ms: "500"                # no pulses for this long while driven = flap is no longer moving
   flap_start_grace_ms: "1000"         # ignore missing pulses for this long after the motor is enabled
 
+  # Optional "flap clearance" zone sensor on DI4: ON for the whole stretch from ~12 in open to fully
+  # open. Wire it so the input is energised ONLY when clear (broken wire = not clear).
+  #   "false": not installed -- the flap is only allowed to move freely with the roof fully open (DI1).
+  #   "true":  installed -- DI4 grants flap clearance, and is cross-checked against DI1/DI2.
+  flap_clearance_sensor_installed: "false"
+
 # ---------------------------------------------------------------------------
 # Wiring summary
 #   Relay 1 (Movement Enable): OFF = motor enabled via NC contact; ON = STOP.
@@ -40,7 +46,8 @@ substitutions:
 #   "Roof":  rolling roof only.        "Flap": flap only (with position).
 #
 # Roof / flap interlock (the flap is mechanically locked until the roof is ~10 in open)
-#   * The flap may only OPEN (retract) when the roof is fully open (DI1) and the
+#   * The flap may only OPEN (retract) when the roof is open far enough ("Flap Clearance":
+#     DI4 if flap_clearance_sensor_installed, otherwise DI1 fully open) and the
 #     roof is not moving. Extending (closing) is always allowed: if the roof
 #     interlock holds the flap, the actuator simply stops producing pulses.
 #   * The roof may only CLOSE once the last flap extend ran until the flap stopped
@@ -464,8 +471,8 @@ script:
           } else {
             // No longer moving in the extend direction: closed as far as it will go.
             id(flap_closed_confirmed) = true;
-            if (id(di1).state) {
-              // Roof fully open, so the flap travels freely: this should be the real end of travel.
+            if (id(flap_clear).state) {
+              // Roof open far enough that the flap travels freely: this should be the real end of travel.
               if (id(flap_move_pulses) == 0 || id(flap_pulses) >= FULL - TOL) {
                 if (id(flap_pulses) < FULL - TOL)
                   ESP_LOGW("flap", "Flap was already closed; position estimate corrected from %.2f in", id(flap_pulses) * IPP);
@@ -522,7 +529,7 @@ script:
           } else if (id(flap_result) == 2) {
             ESP_LOGI("flap", "Flap reached target: %.2f in extended", id(flap_pulses) * IPP);
           } else if (id(flap_move_pulses) == 0) {
-            if (id(di1).state && id(flap_pulses) <= TOL) {
+            if (id(flap_clear).state && id(flap_pulses) <= TOL) {
               id(flap_pulses) = 0;          // was already fully open
               id(flap_open_confirmed) = true;
             } else {
@@ -557,8 +564,8 @@ script:
     then:
       - lambda: |-
           if (!id(maintenance_mode).state) {
-            if (!id(di1).state) {
-              ESP_LOGW("flap", "Flap open refused: roof is not fully open (DI1). Maintenance Mode overrides.");
+            if (!id(flap_clear).state) {
+              ESP_LOGW("flap", "Flap open refused: roof not open far enough (no flap clearance). Maintenance Mode overrides.");
               return;
             }
             if (id(move_open).is_running() || id(move_close).is_running()) {
@@ -747,7 +754,34 @@ binary_sensor:
   - platform: template
     id: enclosure_fault
     internal: true
-    lambda: 'return id(roof_fault).state || id(flap_fault_sensor).state;'
+    lambda: 'return id(roof_fault).state || id(flap_fault_sensor).state || id(flap_clearance_fault).state;'
+
+  # Roof open far enough for the flap to move freely.
+  - platform: template
+    name: "Flap Clearance"
+    id: flap_clear
+    lambda: |-
+      if (${flap_clearance_sensor_installed}) {
+        return id(di4).state && !id(di2).state;   // never "clear" while the closed limit is active
+      }
+      return id(di1).state;
+
+  # Clearance sensor disagrees with the roof limit switches (only when the sensor is installed):
+  # it must be ON whenever the roof is fully open, and OFF whenever it is fully closed.
+  - platform: template
+    name: "Flap Clearance Fault"
+    id: flap_clearance_fault
+    device_class: problem
+    lambda: |-
+      if (!${flap_clearance_sensor_installed}) return false;
+      return (id(di1).state && !id(di4).state) || (id(di2).state && id(di4).state);
+    filters:
+      - delayed_on: 2s    # ignore momentary disagreement while switches change over
+    on_press:
+      then:
+        - logger.log:
+            level: ERROR
+            format: "Flap clearance sensor (DI4) disagrees with the roof limit switches: check DI4 / rail"
 
   - platform: gpio
     name: "Boot Button"
@@ -831,7 +865,7 @@ binary_sensor:
 
   - platform: gpio
     id: di4
-    name: "DI4"
+    name: "DI4"   # optional flap clearance sensor (see flap_clearance_sensor_installed)
     pin:
       number: GPIO7
       mode: INPUT_PULLUP
