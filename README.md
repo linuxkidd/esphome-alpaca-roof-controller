@@ -273,3 +273,7 @@ components/alpaca_dome/        ASCOM Alpaca Dome server (external component)
   __init__.py                  config schema / code generation
   alpaca_dome.h / .cpp         HTTP server, Management + Dome API, UDP discovery
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
