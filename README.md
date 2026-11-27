@@ -316,6 +316,13 @@ docker run --rm -v "$PWD":/config -it ghcr.io/esphome/esphome run alpaca_roof.ya
 The Alpaca server is the local external component in `components/alpaca_dome/`. It is loaded
 automatically through `external_components:`.
 
+The build uses the **ESP-IDF** framework with the generic `esp32-s3-devkitc-1` board definition
+(16 MB flash and octal PSRAM are set explicitly). When moving an existing device from an
+Arduino-framework build, do the **first flash over USB serial**: the partition table may change, and
+OTA can't update it. Data stored in flash (the flap position estimate, the weather/safety
+configuration) may be lost in that switch, so export the configuration first from
+`/weather/api/config`.
+
 ## Commissioning checklist
 
 1. **Before connecting motors:** check the relay states at boot (enables on Stop) and every input in HA.

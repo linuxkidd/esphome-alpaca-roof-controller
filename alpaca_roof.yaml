@@ -94,10 +94,10 @@ external_components:
 # -> 16 MB flash
 # -> 8 MB psram
 esp32:
-  board: esp32s3box #esp32-s3-devkitc-1
+  board: esp32-s3-devkitc-1
   flash_size: 16MB
   framework:
-    type: arduino
+    type: esp-idf
 
 psram:
   mode: octal
