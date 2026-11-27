@@ -172,6 +172,12 @@ globals:
   - id: flap_fault
     type: int
     initial_value: '0'
+  # The last combined open/close sequence failed to reach its target (cleared by the next
+  # sequence or an abort). Reported to Alpaca as ShutterStatus = Error, per the ASCOM rule that
+  # failures during an asynchronous OpenShutter/CloseShutter are signalled through ShutterStatus.
+  - id: seq_failed
+    type: bool
+    initial_value: 'false'
   # Requested stop point for partial moves from the Flap cover slider (-1 = run to the end)
   - id: flap_target
     type: int
@@ -603,6 +609,7 @@ script:
   - id: seq_open
     then:
       - script.stop: seq_close
+      - lambda: 'id(seq_failed) = false;'
       - script.execute: stop_flap
       - cover.template.publish:
           id: roof_all
@@ -625,10 +632,12 @@ script:
                 condition:
                   lambda: 'return !id(flap_open_confirmed);'
                 then:
+                  - lambda: 'id(seq_failed) = true;'
                   - logger.log:
                       level: ERROR
                       format: "Open sequence: flap did not open fully"
           else:
+            - lambda: 'id(seq_failed) = true;'
             - logger.log:
                 level: ERROR
                 format: "Open sequence aborted: roof did not reach fully open (DI1)"
@@ -639,6 +648,7 @@ script:
   - id: seq_close
     then:
       - script.stop: seq_open
+      - lambda: 'id(seq_failed) = false;'
       - script.execute: stop_roof        # roof and flap never move together
       - script.execute: stop_flap
       - cover.template.publish:
@@ -664,10 +674,12 @@ script:
                 condition:
                   binary_sensor.is_off: di2
                 then:
+                  - lambda: 'id(seq_failed) = true;'
                   - logger.log:
                       level: ERROR
                       format: "Close sequence: roof did not reach fully closed (DI2)"
           else:
+            - lambda: 'id(seq_failed) = true;'
             - logger.log:
                 level: ERROR
                 format: "Close sequence aborted: flap close did not finish. Roof NOT closed!"
@@ -679,6 +691,7 @@ script:
     then:
       - script.stop: seq_open
       - script.stop: seq_close
+      - lambda: 'id(seq_failed) = false;'
       - script.execute: stop_roof
       - script.execute: stop_flap
       - cover.template.publish:
@@ -755,14 +768,20 @@ binary_sensor:
     device_class: problem
     lambda: 'return id(flap_fault) != 0;'
 
-  # Faults reported to Alpaca as ShutterStatus = Error: roof faults, flap watchdog timeouts and
-  # clearance-sensor disagreement. Flap short-travel warnings (flap_fault 3-5) are excluded.
+  # Faults reported to Alpaca as ShutterStatus = Error: roof faults, flap watchdog timeouts,
+  # clearance-sensor disagreement and a failed combined sequence. Flap short-travel warnings (flap_fault 3-5) are excluded.
   - platform: template
     id: enclosure_fault
     internal: true
     lambda: |-
       const bool flap_timeout = id(flap_fault) == 1 || id(flap_fault) == 2;
-      return id(roof_fault).state || flap_timeout || id(flap_clearance_fault).state;
+      return id(roof_fault).state || flap_timeout || id(flap_clearance_fault).state || id(seq_failed);
+
+  - platform: template
+    name: "Roof and Flap Sequence Failed"
+    id: seq_failed_sensor
+    device_class: problem
+    lambda: 'return id(seq_failed);'
 
   # Roof open far enough for the flap to move freely.
   - platform: template
