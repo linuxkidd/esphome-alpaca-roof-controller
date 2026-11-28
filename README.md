@@ -6,6 +6,7 @@ ESPHome firmware for a roll-off-roof observatory, running on a **Waveshare ESP32
 - the **rolling roof** (enable + direction relays, open/closed limit switches), and
 - an **east-wall flap** cut into the roof's end wall, driven by a linear actuator with
   hall-effect position feedback, so the roof can move whatever position the equipment is in.
+  The flap is optional: set `flap_installed: "false"` to run the roof alone.
 
 It integrates with **Home Assistant** (native API plus MQTT discovery), **MQTT**, and **ASCOM
 Alpaca** (Dome, ObservingConditions and SafetyMonitor devices, plus discovery), so imaging software
@@ -33,6 +34,8 @@ needed to add a sensor or change a set point.
 | 7 | Flap direction | **Extend = close** | Retract = open |
 | 8 | Flap movement enable | **Move** | Stop |
 
+Without a flap (`flap_installed: "false"`), relays 7 and 8 are general-purpose HA switches.
+
 Enable relays are set to Stop at boot. The NC contacts are wired for **fail-safe closure**: if the
 controller loses power while the motors still have power, the roof closes and the flap extends.
 Because nothing supervises that, the roof and flap then move **at the same time**, and only
@@ -47,9 +50,19 @@ the hardware protects them.
 | DI3 | Turning OFF triggers an automatic close (e.g. external rain / power-good signal) |
 | DI4 | *Optional* flap clearance sensor (see [Flap clearance sensor](#optional-flap-clearance-sensor-di4)) |
 | DI5–DI7 | Spare (exposed as HA binary sensors) |
-| DI8 | Flap actuator hall-effect pulses (hardware pulse counter) |
+| DI8 | Flap actuator hall-effect pulses (hardware pulse counter); a plain input without a flap |
 
-### Flap actuator
+### Flap actuator (optional)
+
+Set the `flap_installed` substitution to `"true"` (the default) or `"false"`. It selects which file in
+`packages/` is loaded:
+
+- `flap_true.yaml`: the flap control described in this README, including the *Flap* cover, the flap
+  sensors and the roof/flap interlocks.
+- `flap_false.yaml`: no flap. *Roof and Flap* (and Alpaca Dome #0, MQTT and the automatic closes)
+  simply operates the roof. Relays 7/8 and DI8 become general-purpose I/O, and there are no
+  flap entities in Home Assistant.
+
 
 - 12" stroke, one pulse per 0.007046" (~1703 pulses full travel), about 0.67 in/s (~18 s full travel).
 - The actuator's **internal limit switches** de-energise the motor at full extension and full
@@ -362,7 +375,8 @@ more than 2 s. Sequences still don't overlap.
 | `flap_max_travel_time` | `30s` | Flap travel watchdog |
 | `flap_stall_ms` | `500` | No pulses for this long while driven = stopped |
 | `flap_start_grace_ms` | `500` | Allowed time for the first pulses after start |
-| `flap_clearance_sensor_installed` | `"false"` | Use DI4 as the flap clearance sensor |
+| `flap_installed` | `"true"` | Flap fitted: `"true"` or `"false"` (exactly; it picks the package file) |
+| `flap_clearance_sensor_installed` | `"false"` | Use DI4 as the flap clearance sensor (flap installed only) |
 
 ### `secrets.yaml`
 
@@ -386,7 +400,8 @@ alone when HA is unavailable.
 
 ## Building and flashing
 
-Requires **ESPHome 2025.5 or newer** (developed and compiled against 2026.11).
+Requires **ESPHome 2026.4 or newer**, for substitutions in `!include` paths (developed and compiled
+against 2026.11).
 
 ```sh
 esphome run alpaca_roof.yaml
@@ -427,6 +442,8 @@ configuration) may be lost in that switch, so export the configuration first fro
 
 ```
 alpaca_roof.yaml               ESPHome configuration
+packages/flap_true.yaml        flap control (loaded when flap_installed: "true")
+packages/flap_false.yaml       no-flap stand-ins + general-purpose relays 7/8 and DI8
 components/alpaca_dome/        ASCOM Alpaca Dome server (external component)
   __init__.py                  config schema / code generation
   alpaca_dome.h / .cpp         HTTP server, Management, Dome / ObservingConditions / SafetyMonitor API, discovery

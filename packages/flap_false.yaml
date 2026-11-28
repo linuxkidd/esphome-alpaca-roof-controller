@@ -1,0 +1,86 @@
+# No flap installed. Included by alpaca_roof.yaml when substitutions.flap_installed is "false".
+#
+# Provides stand-ins for the flap ids that the roof logic references, so the "Roof and Flap"
+# cover, Alpaca Dome #0, MQTT commands and automatic closes simply operate the roof:
+#   * the flap always counts as confirmed open AND confirmed closed (never blocks the roof),
+#   * flap scripts do nothing, and there are no flap faults.
+# Relays 7 / 8 and DI8 are exposed as general-purpose I/O instead.
+
+globals:
+  - id: flap_closed_confirmed
+    type: bool
+    initial_value: 'true'
+  - id: flap_open_confirmed
+    type: bool
+    initial_value: 'true'
+  - id: flap_fault
+    type: int
+    initial_value: '0'
+
+script:
+  - id: flap_move_extend
+    then:
+      - logger.log:
+          level: VERBOSE
+          format: "No flap installed"
+  - id: flap_move_retract
+    then:
+      - logger.log:
+          level: VERBOSE
+          format: "No flap installed"
+  - id: stop_flap
+    then:
+      - logger.log:
+          level: VERBOSE
+          format: "No flap installed"
+  - id: flap_request_open
+    parameters:
+      target: int
+    then:
+      - logger.log:
+          level: VERBOSE
+          format: "No flap installed"
+  - id: flap_request_close
+    parameters:
+      target: int
+    then:
+      - logger.log:
+          level: VERBOSE
+          format: "No flap installed"
+
+binary_sensor:
+  - platform: template
+    id: flap_clearance_fault
+    internal: true
+    lambda: 'return false;'
+
+  - platform: gpio
+    id: di8
+    name: "DI8"
+    pin:
+      number: GPIO11
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+
+switch:
+  - platform: gpio
+    name: "Relay 7"
+    id: relay7
+    pin:
+      pca9554: TCA9554_hub
+      number: 6
+      mode:
+        output: true
+      inverted: false
+
+  - platform: gpio
+    name: "Relay 8"
+    id: relay8
+    pin:
+      pca9554: TCA9554_hub
+      number: 7
+      mode:
+        output: true
+      inverted: false
