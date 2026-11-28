@@ -207,7 +207,8 @@ To check spec compliance, run ASCOM Conform Universal against it.
 
 The controller is also an ASCOM **ObservingConditions** and **SafetyMonitor**, fed from MQTT. Open
 **`http://<device-ip>:11111/setup`** and choose *Weather & safety configuration* (protected by
-`alpaca_setup_password`). The configuration is stored in flash and survives reboots and reflashing.
+`alpaca_setup_password`). The ESPHome web page on port 80 also has a **Weather & safety setup →**
+link at the top (added by `web/setup_link.js`). The configuration is stored in flash and survives reboots and reflashing.
 
 ### Step-by-step setup
 
@@ -444,6 +445,7 @@ configuration) may be lost in that switch, so export the configuration first fro
 alpaca_roof.yaml               ESPHome configuration
 packages/flap_true.yaml        flap control (loaded when flap_installed: "true")
 packages/flap_false.yaml       no-flap stand-ins + general-purpose relays 7/8 and DI8
+web/setup_link.js              adds the setup-page link to ESPHome's port-80 web page (web_server js_include)
 components/alpaca_dome/        ASCOM Alpaca Dome server (external component)
   __init__.py                  config schema / code generation
   alpaca_dome.h / .cpp         HTTP server, Management, Dome / ObservingConditions / SafetyMonitor API, discovery

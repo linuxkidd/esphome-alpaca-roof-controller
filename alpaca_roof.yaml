@@ -185,6 +185,7 @@ text_sensor:
 # Enable Web server (ESPHome UI only; Alpaca runs on its own port below)
 web_server:
   port: 80
+  js_include: web/setup_link.js   # adds a "Weather & safety setup" link to this page (port 11111)
 
 # ASCOM Alpaca server (port 11111) + UDP discovery:
 #   Dome #0                - the combined roof + flap sequence
