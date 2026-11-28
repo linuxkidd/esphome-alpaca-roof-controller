@@ -1,6 +1,6 @@
 # East-wall flap (linear actuator on relays 7/8, hall-effect feedback on DI8).
-# Included by alpaca_roof.yaml when substitutions.flap_installed is "true".
-# Uses the flap_* substitutions defined at the top of alpaca_roof.yaml.
+# Included by .roof_controller.yaml when the flap_installed substitution (alpaca_roof.yaml) is "true".
+# Uses the flap_* substitutions defined in alpaca_roof.yaml.
 
 globals:
   # ---- Flap position tracking ----

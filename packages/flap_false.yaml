@@ -1,4 +1,5 @@
-# No flap installed. Included by alpaca_roof.yaml when substitutions.flap_installed is "false".
+# No flap installed. Included by .roof_controller.yaml when the flap_installed substitution
+# (alpaca_roof.yaml) is "false".
 #
 # Provides stand-ins for the flap ids that the roof logic references, so the "Roof and Flap"
 # cover, Alpaca Dome #0, MQTT commands and automatic closes simply operate the roof:

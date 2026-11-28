@@ -169,7 +169,7 @@ For when an operator is present:
 
 ## ASCOM Alpaca
 
-A dedicated HTTP server runs on **port 11111**. (ESPHome's own web server on port 80 doesn't
+A dedicated HTTP server runs on **port 11111** (the `alpaca_port` substitution). (ESPHome's own web server on port 80 doesn't
 route the PUT requests Alpaca uses.) UDP discovery answers on **port 32227**.
 
 - **Management API:** `apiversions`, `description`, `configureddevices`
@@ -208,7 +208,8 @@ To check spec compliance, run ASCOM Conform Universal against it.
 The controller is also an ASCOM **ObservingConditions** and **SafetyMonitor**, fed from MQTT. Open
 **`http://<device-ip>:11111/setup`** and choose *Weather & safety configuration* (protected by
 `alpaca_setup_password`). The ESPHome web page on port 80 also has a **Weather & safety setup →**
-link at the top (added by `web/setup_link.js`). The configuration is stored in flash and survives reboots and reflashing.
+link at the top (added by `web/setup_link.js`). It points to `/alpaca-setup` on port 80, which
+redirects to the setup page on whatever `alpaca_port` is set to. The configuration is stored in flash and survives reboots and reflashing.
 
 ### Step-by-step setup
 
@@ -361,12 +362,23 @@ more than 2 s. Sequences still don't overlap.
 
 ## Configuration
 
-### Substitutions (top of `alpaca_roof.yaml`)
+### Where settings live
+
+- **`alpaca_roof.yaml`**: the only file you normally edit. It contains just the substitutions below,
+  plus a single include of the device configuration.
+- **`.roof_controller.yaml`** (hidden file): the full ESPHome configuration, including wiring, relays,
+  inputs, scripts, covers and the Alpaca server. Edit it only to change how the controller works. Being a
+  dot file, it isn't listed as a separate device in the ESPHome dashboard.
+- **`packages/`**, **`components/`**, **`web/`**: the flap package, the Alpaca/weather component and
+  the web-page link script.
+
+### Substitutions (`alpaca_roof.yaml`)
 
 | Substitution | Default | Meaning |
 |---|---|---|
 | `device_name` / `device_friendly` | `roof-control-1` / `Roof Control 1` | ESPHome node name / friendly name |
 | `mqtt_broker` | `172.16.122.2` | MQTT broker address |
+| `alpaca_port` | `11111` | Alpaca server and setup page port (the port-80 link follows it) |
 | `max_travel_time` | `180s` | Roof travel watchdog |
 | `pre_move_delay` | `1s` | Stopped pause (with buzzer) before every move |
 | `move_alert_tune` | RTTTL warble | Movement warning tune |
@@ -392,7 +404,8 @@ need no password.
 
 ### Networking
 
-The config uses the W5500 Ethernet. To use WiFi instead, replace the `ethernet:` block with a
+The config uses the W5500 Ethernet. To use WiFi instead, replace the `ethernet:` block in
+`.roof_controller.yaml` with a
 `wifi:` block and swap the `ethernet_info` text sensor for `wifi_info` (the two can't be used together).
 The Home Assistant API `reboot_timeout` is disabled, so the roof keeps working on MQTT / Alpaca
 alone when HA is unavailable.
@@ -442,10 +455,12 @@ configuration) may be lost in that switch, so export the configuration first fro
 ## Repository layout
 
 ```
-alpaca_roof.yaml               ESPHome configuration
+alpaca_roof.yaml               user settings (substitutions) + include of the device configuration
+.roof_controller.yaml          hidden: the full ESPHome device configuration
 packages/flap_true.yaml        flap control (loaded when flap_installed: "true")
 packages/flap_false.yaml       no-flap stand-ins + general-purpose relays 7/8 and DI8
 web/setup_link.js              adds the setup-page link to ESPHome's port-80 web page (web_server js_include)
+                               ESPHome's port-80 server answers /alpaca-setup with a redirect to alpaca_port
 components/alpaca_dome/        ASCOM Alpaca Dome server (external component)
   __init__.py                  config schema / code generation
   alpaca_dome.h / .cpp         HTTP server, Management, Dome / ObservingConditions / SafetyMonitor API, discovery

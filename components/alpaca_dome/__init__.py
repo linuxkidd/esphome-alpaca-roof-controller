@@ -22,6 +22,7 @@ from esphome.components import binary_sensor, cover, socket, switch
 from esphome.components.esp32 import include_builtin_idf_component
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_PORT
+from esphome.core import CORE
 
 DEPENDENCIES = ["network", "mqtt"]
 AUTO_LOAD = ["json"]
@@ -92,3 +93,8 @@ async def to_code(config):
         cg.add(var.set_fault_sensor(await cg.get_variable(config[CONF_FAULT_SENSOR])))
 
     include_builtin_idf_component("esp_http_server")
+
+    # With ESPHome's web server present, serve GET /alpaca-setup on it (port 80) as a redirect
+    # to this component's setup page. web/setup_link.js links there.
+    if "web_server_base" in CORE.loaded_integrations:
+        cg.add_define("USE_ALPACA_WEB_LINK")

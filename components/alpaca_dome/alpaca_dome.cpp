@@ -9,6 +9,11 @@
 
 #include <lwip/sockets.h>
 
+#ifdef USE_ALPACA_WEB_LINK
+#include "esphome/components/network/util.h"
+#include "esphome/components/web_server_base/web_server_base.h"
+#endif
+
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -193,6 +198,37 @@ static const DeviceInfo DEVICES[3] = {
      "ESPHome alpaca_dome component, rule-based safety monitor", "esphome-alpaca-sm-"},
 };
 
+#ifdef USE_ALPACA_WEB_LINK
+// GET /alpaca-setup on ESPHome's own web server (port 80) -> redirect to this component's setup page,
+// on the same host the browser used. Lets web/setup_link.js link there without knowing the port.
+class SetupRedirectHandler : public AsyncWebHandler {
+ public:
+  explicit SetupRedirectHandler(uint16_t port) : port_(port) {}
+  bool canHandle(AsyncWebServerRequest *request) const override {
+    if (request->method() != HTTP_GET)
+      return false;
+    char buf[AsyncWebServerRequest::URL_BUF_SIZE];
+    StringRef url = request->url_to(buf);
+    return url.size() == 13 && memcmp(url.c_str(), "/alpaca-setup", 13) == 0;
+  }
+  void handleRequest(AsyncWebServerRequest *request) override {
+    std::string host = request->get_header("Host").value_or("");
+    // Strip any port from the Host header (keep IPv6 literals in brackets intact)
+    size_t colon = host.rfind(':');
+    if (colon != std::string::npos && host.find(']', colon) == std::string::npos)
+      host.resize(colon);
+    if (host.empty()) {
+      char buf[network::USE_ADDRESS_BUFFER_SIZE];
+      host = network::get_use_address_to(buf);
+    }
+    request->redirect("http://" + host + ":" + std::to_string(this->port_) + "/setup");
+  }
+
+ protected:
+  uint16_t port_;
+};
+#endif
+
 // ---------------------------------------------------------------------------
 // Component lifecycle
 // ---------------------------------------------------------------------------
@@ -256,6 +292,11 @@ void AlpacaDome::setup() {
       }
     }
   }
+
+#ifdef USE_ALPACA_WEB_LINK
+  if (web_server_base::global_web_server_base != nullptr)
+    web_server_base::global_web_server_base->add_handler(new SetupRedirectHandler(this->port_));  // NOLINT
+#endif
 
   this->update_snapshot_();
 }
