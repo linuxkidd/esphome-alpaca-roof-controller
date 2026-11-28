@@ -209,7 +209,8 @@ The controller is also an ASCOM **ObservingConditions** and **SafetyMonitor**, f
 **`http://<device-ip>:11111/setup`** and choose *Weather & safety configuration* (protected by
 `alpaca_setup_password`). The ESPHome web page on port 80 also has a **Weather & safety setup →**
 link at the top (added by `web/setup_link.js`). It points to `/alpaca-setup` on port 80, which
-redirects to the setup page on whatever `alpaca_port` is set to. The configuration is stored in flash and survives reboots and reflashing.
+redirects to the setup page on whatever `alpaca_port` is set to. The configuration is stored in flash
+and survives reboots and reflashing.
 
 ### Step-by-step setup
 
@@ -217,6 +218,12 @@ The screenshots below use sample entries for illustration. Substitute your own M
 JSON fields and set points.
 
 #### 1. Open the page
+
+From the controller's ESPHome web page (`http://<device-ip>/`), click **Weather & safety setup →** in
+the top-right corner, or go straight to `http://<device-ip>:11111/setup`. Log in with any user name
+and your `alpaca_setup_password`.
+
+![ESPHome web page with the Weather & safety setup link](docs/images/00-esphome-link.png)
 
 On a fresh device the page is empty, and the monitor reports **UNSAFE: "No safety rules configured"**.
 The roof stays closed until at least one rule exists (Maintenance Mode overrides this).
