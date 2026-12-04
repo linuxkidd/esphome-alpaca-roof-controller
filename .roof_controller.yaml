@@ -92,6 +92,9 @@ psram:
 
 # Enable logging
 logger:
+  logs:
+    # The flap pulse counter polls every 100ms and logs two DEBUG lines per poll.
+    pulse_counter: INFO
 
 # Enable Home Assistant API
 api:
