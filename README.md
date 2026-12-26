@@ -72,6 +72,34 @@ Set the `flap_installed` substitution to `"true"` (the default) or `"false"`. It
 - The actuator can cause damage if it is blocked while energised. Stall detection releases the
   enable relay roughly 0.5–0.7 s after pulses stop.
 
+#### Wiring the actuator
+
+![Flap actuator wiring, with header GND joined to DGND](docs/images/flap-hall-wiring.svg)
+
+| Actuator wire | Connect to |
+|---|---|
+| White (hall Vcc) | Header **5V** (pin 2 or 4) |
+| Green (hall Gnd) | Header **GND** (pin 6 or 8) |
+| Yellow (hall output) | **DI8** |
+| Red / Black (motor) | Separate fused motor supply, through the relay 7/8 circuit. Positive on red extends (closes) the flap. |
+
+Also jumper header **GND** to **DGND**, and leave **COM** unconnected. DGND is the common for all eight
+inputs, so the limit switches stay simple dry contacts between DGND and their DI terminal, with no
+external 5 V supply on them. The jumper gives up the isolation of the inputs.
+
+Notes:
+
+- Wire colours and pin numbers can vary. Check them against your actuator's documentation and the
+  labels on your board, and confirm that the hall sensor accepts 5 V. Don't power it from 3.3 V.
+- **No pull-up resistor is needed.** The "10k pull-up to Vcc" in actuator diagrams is for a sensor wired
+  directly to a microcontroller pin. Here the sensor output sinks the DI8 optocoupler current to ground.
+- Always go through DI8. Never connect a 5 V signal directly to an ESP32 GPIO.
+- Keep the hall wires away from the motor wires, or use shielded cable grounded at the controller end
+  only. The 0.1 µF capacitor across hall Vcc and Gnd is optional and reduces noise; fit it near the actuator.
+- **Losing the hall signal doesn't block the roof from closing.** With no pulses, a flap close stops after
+  about 0.5 s and counts as confirmed, so the roof closes even if the flap is still open. This is
+  deliberate: closing the roof protects the equipment more than waiting for the flap.
+
 ### Other on-board peripherals
 
 Buzzer (movement alert), WS2812 RGB LED, PCF85063 RTC (synced from Home Assistant), RS485 UART
@@ -473,7 +501,7 @@ components/alpaca_dome/        ASCOM Alpaca Dome server (external component)
   alpaca_dome.h / .cpp         HTTP server, Management, Dome / ObservingConditions / SafetyMonitor API, discovery
   weather_safety.h / .cpp      MQTT weather parameters, safety rules, HA discovery, NVS storage
   web_ui.h                     weather & safety setup page
-docs/images/                   README screenshots
+docs/images/                   README screenshots and wiring diagram
 ```
 
 ## License
