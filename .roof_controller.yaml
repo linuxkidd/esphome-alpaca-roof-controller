@@ -541,7 +541,7 @@ binary_sensor:
   # Digital Inputs
   - platform: gpio
     id: di1
-    name: "DI1"
+    name: "DI1 Roof Open Limit"
     pin:
       number: GPIO4
       mode: INPUT_PULLUP
@@ -563,7 +563,7 @@ binary_sensor:
 
   - platform: gpio
     id: di2
-    name: "DI2"
+    name: "DI2 Roof Closed Limit"
     pin:
       number: GPIO5
       mode: INPUT_PULLUP
@@ -584,7 +584,7 @@ binary_sensor:
 
   - platform: gpio
     id: di3
-    name: "DI3"
+    name: "DI3 Auto-Close Trigger"
     pin:
       number: GPIO6
       mode: INPUT_PULLUP
@@ -607,7 +607,7 @@ binary_sensor:
 
   - platform: gpio
     id: di4
-    name: "DI4"   # optional flap clearance sensor (see flap_clearance_sensor_installed)
+    name: "DI4 Flap Clearance"   # optional flap clearance sensor (see flap_clearance_sensor_installed)
     pin:
       number: GPIO7
       mode: INPUT_PULLUP
@@ -617,7 +617,7 @@ binary_sensor:
 
   - platform: gpio
     id: di5
-    name: "DI5"
+    name: "DI5 Spare"
     pin:
       number: GPIO8
       mode: INPUT_PULLUP
@@ -627,7 +627,7 @@ binary_sensor:
 
   - platform: gpio
     id: di6
-    name: "DI6"
+    name: "DI6 Spare"
     pin:
       number: GPIO9
       mode: INPUT_PULLUP
@@ -637,7 +637,7 @@ binary_sensor:
 
   - platform: gpio
     id: di7
-    name: "DI7"
+    name: "DI7 Spare"
     pin:
       number: GPIO10
       mode: INPUT_PULLUP

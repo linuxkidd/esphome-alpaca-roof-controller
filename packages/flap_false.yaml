@@ -57,7 +57,7 @@ binary_sensor:
 
   - platform: gpio
     id: di8
-    name: "DI8"
+    name: "DI8 Spare"
     pin:
       number: GPIO11
       mode: INPUT_PULLUP
