@@ -24,6 +24,9 @@ namespace esphome::alpaca_dome {
 
 enum class Aggregate : uint8_t { MEDIAN, MIN, MAX };
 enum class Compare : uint8_t { GT, GE, LT, LE, EQ, NE };
+// Home Assistant MQTT discovery of the weather/safety entities. CLEAN = off, and also delete the
+// retained discovery messages published earlier, so Home Assistant removes the entities.
+enum class DiscoveryMode : uint8_t { OFF, ON, CLEAN };
 enum class RuleState : uint8_t { SAFE, UNSAFE, GRACE, PENDING, NO_DATA };
 
 struct Source {
@@ -90,6 +93,7 @@ class WeatherSafety {
   void loop();
 
   bool is_safe() const { return this->safe_; }
+  void set_discovery_mode(DiscoveryMode mode) { this->discovery_mode_ = mode; }
 
   // ---- HTTP-task API (thread-safe) ----
   std::string config_json();
@@ -131,6 +135,7 @@ class WeatherSafety {
   uint32_t last_eval_ms_{0};
   bool mqtt_was_connected_{false};
   bool discovery_needed_{false};
+  DiscoveryMode discovery_mode_{DiscoveryMode::ON};
   volatile bool safe_{false};
   std::string reasons_;
   std::string published_reasons_{"\x01"};

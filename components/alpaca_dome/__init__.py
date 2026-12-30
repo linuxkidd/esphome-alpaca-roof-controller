@@ -38,12 +38,14 @@ CONF_FAULT_SENSOR = "fault_sensor"
 CONF_DEVICE_NAME = "device_name"
 CONF_LOCATION = "location"
 CONF_SETUP_PASSWORD = "setup_password"
+CONF_MQTT_DISCOVERY = "mqtt_discovery"
 
 # Persistent HTTP connections: 3 drivers with a couple each, plus a browser (up to 6) on the setup page.
 MAX_CONNECTIONS = 12
 
 alpaca_dome_ns = cg.esphome_ns.namespace("alpaca_dome")
 AlpacaDome = alpaca_dome_ns.class_("AlpacaDome", cg.Component)
+DiscoveryMode = alpaca_dome_ns.enum("DiscoveryMode", is_class=True)
 
 
 def _consume_sockets(config):
@@ -69,6 +71,10 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_DEVICE_NAME, default="Roll-Off Roof"): cv.string,
             cv.Optional(CONF_LOCATION, default=""): cv.string,
             cv.Optional(CONF_SETUP_PASSWORD, default=""): cv.string,
+            # Home Assistant discovery of the weather/safety entities; same values as mqtt: discovery
+            cv.Optional(CONF_MQTT_DISCOVERY, default=True): cv.Any(
+                cv.boolean, cv.one_of("CLEAN", upper=True)
+            ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on_esp32,
@@ -86,6 +92,12 @@ async def to_code(config):
     cg.add(var.set_device_name(config[CONF_DEVICE_NAME]))
     cg.add(var.set_location(config[CONF_LOCATION]))
     cg.add(var.set_setup_password(config[CONF_SETUP_PASSWORD]))
+    discovery = config[CONF_MQTT_DISCOVERY]
+    if discovery == "CLEAN":
+        mode = DiscoveryMode.CLEAN
+    else:
+        mode = DiscoveryMode.ON if discovery else DiscoveryMode.OFF
+    cg.add(var.set_mqtt_discovery(mode))
 
     cg.add(var.set_cover(await cg.get_variable(config[CONF_COVER])))
     if CONF_MAINTENANCE_SWITCH in config:

@@ -8,8 +8,8 @@ ESPHome firmware for a roll-off-roof observatory, running on a **Waveshare ESP32
   hall-effect position feedback, so the roof can move whatever position the equipment is in.
   The flap is optional: set `flap_installed: "false"` to run the roof alone.
 
-It integrates with **Home Assistant** (native API plus MQTT discovery), **MQTT**, and **ASCOM
-Alpaca** (Dome, ObservingConditions and SafetyMonitor devices, plus discovery), so imaging software
+It integrates with **Home Assistant** (native API plus optional MQTT discovery), **MQTT**, and
+**ASCOM Alpaca** (Dome, ObservingConditions and SafetyMonitor devices, plus discovery), so imaging software
 such as N.I.N.A. can open and close the observatory and read its weather and safety state directly.
 
 Weather parameters and safety rules are **configured at runtime from a web page**: no reflashing
@@ -125,8 +125,9 @@ Buzzer (movement alert), WS2812 RGB LED, PCF85063 RTC (synced from Home Assistan
 | Binary: Flap Clearance Fault | DI4 disagrees with the roof limits (only when DI4 is installed) |
 | Binary: Roof and Flap Sequence Failed | The last combined open/close didn't reach its target |
 
-The runtime-configured weather parameters and safety rules are added to Home Assistant through
-**MQTT discovery** (see [Weather & safety](#weather--safety)).
+These come from Home Assistant's ESPHome integration. The runtime-configured weather parameters and
+safety rules aren't available there; they can be added through **MQTT discovery**, which is off by
+default (see [In Home Assistant](#in-home-assistant)).
 
 ---
 
@@ -328,7 +329,7 @@ The header lists the reasons, and the roof closes while anything is unsafe:
 
 ![Unsafe: high wind, and Cloudy still in its grace period](docs/images/05-unsafe.png)
 
-The same states appear in Home Assistant (*Safety: High wind* and so on, plus *Safety Unsafe
+The same states can appear in Home Assistant (*Safety: High wind* and so on, plus *Safety Unsafe
 Reasons*) and over Alpaca (*SafetyMonitor* `IsSafe`).
 
 ### Reference: parameters
@@ -366,14 +367,20 @@ page shows live values, source ages and rule states.
 
 ### In Home Assistant
 
-Each parameter becomes a sensor, and each rule becomes a binary sensor (*Safety: <name>*, device
+Set `weather_mqtt_discovery: "true"` in `alpaca_roof.yaml` to add the weather parameters and safety
+rules to Home Assistant. Each parameter becomes a sensor, and each rule becomes a binary sensor (*Safety: <name>*, device
 class *safety*, ON = unsafe). There is also a *Safety Unsafe Reasons* text sensor. They're created
 through MQTT discovery and attach to the controller's device; editing the list adds or removes them
 live. Sensor attributes list every source's value, age and stale state.
 
-> Requires Home Assistant's MQTT integration on the same broker. Because ESPHome's own MQTT
-> discovery is also on by default, HA may show the native entities twice; set `discovery: false`
-> under `mqtt:` if you see duplicates.
+> Requires Home Assistant's MQTT integration on the same broker. The separate `mqtt_discovery`
+> setting covers the controller's own entities; leave it off when using the ESPHome integration, or
+> they show up twice.
+
+Both settings accept `"true"`, `"false"` (off) or `"clean"` (the default: off, and also deletes the
+retained discovery messages an earlier version left on the broker, so Home Assistant removes those
+entities). MQTT states and commands work the same with any of them; the weather and safety states
+are under `<device_name>/weather/…` and `<device_name>/safety/…`.
 
 ---
 
@@ -413,6 +420,8 @@ more than 2 s. Sequences still don't overlap.
 |---|---|---|
 | `device_name` / `device_friendly` | `roof-control-1` / `Roof Control 1` | ESPHome node name / friendly name |
 | `mqtt_broker` | `172.16.122.2` | MQTT broker address |
+| `mqtt_discovery` | `"clean"` | Home Assistant MQTT discovery of the controller's own entities: `"true"`, `"false"` or `"clean"` |
+| `weather_mqtt_discovery` | `"clean"` | The same, for the weather parameters and safety rules |
 | `alpaca_port` | `11111` | Alpaca server and setup page port (the port-80 link follows it) |
 | `max_travel_time` | `180s` | Roof travel watchdog |
 | `pre_move_delay` | `1s` | Stopped pause (with buzzer) before every move |

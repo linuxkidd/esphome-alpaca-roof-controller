@@ -48,6 +48,7 @@ class AlpacaDome : public Component {
   void set_maintenance_switch(switch_::Switch *s) { this->maintenance_switch_ = s; }
   void set_safe_sensor(binary_sensor::BinarySensor *s) { this->safe_sensor_ = s; }
   void set_fault_sensor(binary_sensor::BinarySensor *s) { this->fault_sensor_ = s; }
+  void set_mqtt_discovery(DiscoveryMode mode) { this->weather_.set_discovery_mode(mode); }
   void set_setup_password(const std::string &pw) { this->setup_password_ = pw; }
 
   /// Result of the runtime-configured safety rules (also the Alpaca SafetyMonitor IsSafe).
