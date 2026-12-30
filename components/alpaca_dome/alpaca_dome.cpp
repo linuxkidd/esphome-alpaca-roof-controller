@@ -245,8 +245,16 @@ void AlpacaDome::setup() {
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
   config.server_port = this->port_;
   config.ctrl_port = this->port_;  // must differ from other httpd instances (ESPHome web server uses the default)
-  config.max_open_sockets = 3;
+  // Alpaca clients poll over persistent connections, several per client (one or more per driver). When
+  // the pool is full, LRU purge closes the longest-idle session without checking whether a request is
+  // already waiting on it; the client sees a connection reset and may drop the driver. So the pool must
+  // be big enough that purging is only a last resort, and dead peers are reaped by TCP keep-alive.
+  config.max_open_sockets = this->max_connections_;
   config.lru_purge_enable = true;
+  config.keep_alive_enable = true;
+  config.keep_alive_idle = 60;
+  config.keep_alive_interval = 10;
+  config.keep_alive_count = 3;
   config.stack_size = 8192;
   config.uri_match_fn = httpd_uri_match_wildcard;
 
@@ -304,13 +312,14 @@ void AlpacaDome::setup() {
 void AlpacaDome::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "Alpaca Dome:\n"
-                "  Port: %u\n"
+                "  Port: %u (max %u connections)\n"
                 "  Discovery: %s\n"
                 "  Device name: %s\n"
                 "  Devices: Dome #0, ObservingConditions #0, SafetyMonitor #0\n"
                 "  Setup page: http://<ip>:%u/setup (%s)",
-                this->port_, this->discovery_fd_ >= 0 ? "listening on 32227" : "off", this->device_name_.c_str(),
-                this->port_, this->setup_password_.empty() ? "NO PASSWORD" : "password protected");
+                this->port_, this->max_connections_, this->discovery_fd_ >= 0 ? "listening on 32227" : "off",
+                this->device_name_.c_str(), this->port_,
+                this->setup_password_.empty() ? "NO PASSWORD" : "password protected");
   if (this->setup_password_.empty())
     ESP_LOGW(TAG, "No setup_password set: anyone on the network can change the safety configuration!");
 }
@@ -461,8 +470,8 @@ static esp_err_t read_body(httpd_req_t *req, std::string &body) {
   size_t received = 0;
   while (received < req->content_len) {
     int r = httpd_req_recv(req, &body[received], req->content_len - received);
-    if (r == HTTPD_SOCK_ERR_TIMEOUT)
-      continue;
+    // Includes HTTPD_SOCK_ERR_TIMEOUT (nothing received for recv_wait_timeout, 5 s): the server is
+    // single-threaded, so waiting longer for a stalled client would block every other one.
     if (r <= 0)
       return ESP_FAIL;
     received += r;

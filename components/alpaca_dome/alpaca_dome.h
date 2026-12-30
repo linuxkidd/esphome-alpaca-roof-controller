@@ -40,6 +40,7 @@ class AlpacaDome : public Component {
   float get_setup_priority() const override { return setup_priority::AFTER_CONNECTION; }
 
   void set_port(uint16_t port) { this->port_ = port; }
+  void set_max_connections(uint8_t max_connections) { this->max_connections_ = max_connections; }
   void set_discovery(bool discovery) { this->discovery_ = discovery; }
   void set_device_name(const std::string &name) { this->device_name_ = name; }
   void set_location(const std::string &location) { this->location_ = location; }
@@ -79,6 +80,7 @@ class AlpacaDome : public Component {
 
   // Configuration
   uint16_t port_{11111};
+  uint8_t max_connections_{12};
   bool discovery_{true};
   std::string device_name_;
   std::string location_;

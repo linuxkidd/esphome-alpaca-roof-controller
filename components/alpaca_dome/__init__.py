@@ -19,7 +19,10 @@ active fault sensor) = Error.
 
 import esphome.codegen as cg
 from esphome.components import binary_sensor, cover, socket, switch
-from esphome.components.esp32 import include_builtin_idf_component
+from esphome.components.esp32 import (
+    add_idf_sdkconfig_option,
+    include_builtin_idf_component,
+)
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_PORT
 from esphome.core import CORE
@@ -36,15 +39,18 @@ CONF_DEVICE_NAME = "device_name"
 CONF_LOCATION = "location"
 CONF_SETUP_PASSWORD = "setup_password"
 
+# Persistent HTTP connections: 3 drivers with a couple each, plus a browser (up to 6) on the setup page.
+MAX_CONNECTIONS = 12
+
 alpaca_dome_ns = cg.esphome_ns.namespace("alpaca_dome")
 AlpacaDome = alpaca_dome_ns.class_("AlpacaDome", cg.Component)
 
 
 def _consume_sockets(config):
-    # httpd: 1 listener, up to 3 clients, 1 UDP control socket.
+    # httpd: 1 listener, up to MAX_CONNECTIONS clients, 1 UDP control socket.
     # Discovery responder: 1 UDP socket.
     socket.consume_sockets(1, "alpaca_dome", socket.SocketType.TCP_LISTEN)(config)
-    socket.consume_sockets(3, "alpaca_dome")(config)
+    socket.consume_sockets(MAX_CONNECTIONS, "alpaca_dome")(config)
     udp = 2 if config[CONF_DISCOVERY] else 1
     socket.consume_sockets(udp, "alpaca_dome", socket.SocketType.UDP)(config)
     return config
@@ -75,6 +81,7 @@ async def to_code(config):
     await cg.register_component(var, config)
 
     cg.add(var.set_port(config[CONF_PORT]))
+    cg.add(var.set_max_connections(MAX_CONNECTIONS))
     cg.add(var.set_discovery(config[CONF_DISCOVERY]))
     cg.add(var.set_device_name(config[CONF_DEVICE_NAME]))
     cg.add(var.set_location(config[CONF_LOCATION]))
@@ -93,6 +100,9 @@ async def to_code(config):
         cg.add(var.set_fault_sensor(await cg.get_variable(config[CONF_FAULT_SENSOR])))
 
     include_builtin_idf_component("esp_http_server")
+    # Device-wide limit (IDF default 16), shared with the web server, API and MQTT, and counting
+    # connections still in TIME_WAIT. When it is reached lwIP drops connections to make room.
+    add_idf_sdkconfig_option("CONFIG_LWIP_MAX_ACTIVE_TCP", 32)
 
     # With ESPHome's web server present, serve GET /alpaca-setup on it (port 80) as a redirect
     # to this component's setup page. web/setup_link.js links there.
