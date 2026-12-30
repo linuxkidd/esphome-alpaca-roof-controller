@@ -60,7 +60,7 @@
 esphome:
   name: ${device_name}
   friendly_name: ${device_friendly}
-  min_version: 2026.4.0   # needed for substitutions in !include paths (flap package)
+  min_version: 2026.9.0   # needed for OTA encryption
   comment: ${device_comment}
   name_add_mac_suffix: false
   on_boot:
@@ -115,7 +115,7 @@ api:
 # Allow Over-The-Air updates
 ota:
   - platform: esphome
-    password: !secret ota_password
+    encryption:   # uses the API encryption key; unencrypted uploads are refused
 
 # Ethernet (W5500 over SPI). Mutually exclusive with WiFi.
 ethernet:

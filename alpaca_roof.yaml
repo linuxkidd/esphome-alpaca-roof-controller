@@ -4,7 +4,7 @@
 # itself lives in the hidden file .roof_controller.yaml (plus packages/ and components/) and is
 # included at the bottom of this file. See README.md for wiring, behaviour and setup.
 #
-# Secrets (in secrets.yaml): encryption_key, ota_password, alpaca_setup_password.
+# Secrets (in secrets.yaml): encryption_key, alpaca_setup_password.
 # Weather parameters and safety rules are configured at runtime at
 # http://<device-ip>:<alpaca_port>/setup (also linked from the ESPHome web page).
 
