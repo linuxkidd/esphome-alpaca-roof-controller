@@ -28,7 +28,7 @@
 # Weather & safety (Alpaca ObservingConditions #0 / SafetyMonitor #0)
 #   Parameters (MQTT sources, conversions, calibration, median/min/max) and safety rules
 #   (set points, grace periods) are configured at runtime at http://<device-ip>:<alpaca_port>/setup
-#   and published to Home Assistant through MQTT discovery. The roof's safety logic below
+#   and published over MQTT (optionally with Home Assistant discovery). The roof's safety logic below
 #   ("safe" / "unsafe") follows this internal safety monitor.
 #
 # Roof / flap interlock (flap installed only; the flap is mechanically locked until the roof is ~10 in open)
@@ -174,6 +174,7 @@ alpaca_dome:
   port: ${alpaca_port}
   setup_password: !secret alpaca_setup_password   # protects the weather/safety configuration page
   device_name: ${device_friendly}
+  mqtt_discovery: ${weather_mqtt_discovery}   # Home Assistant entities for the weather parameters / safety rules
   cover: roof_all               # the combined roof + flap sequence
   maintenance_switch: maintenance_mode
   safe_sensor: safety_ok
@@ -214,6 +215,7 @@ time:
 
 mqtt:
   broker: ${mqtt_broker}
+  discovery: ${mqtt_discovery}
   # username: "your_username"
   # password: "your_password"
 

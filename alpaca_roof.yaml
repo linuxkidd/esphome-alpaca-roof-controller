@@ -14,6 +14,18 @@ substitutions:
   device_friendly: "Roof Control 1"
   mqtt_broker: "172.16.122.2"
 
+  # Home Assistant MQTT discovery. MQTT states and commands work the same whatever is set here.
+  #   "clean": off, and delete the discovery messages an earlier version left on the broker, so
+  #            Home Assistant removes those entities.
+  #   "false": off, but leave any old discovery messages alone.
+  #   "true":  on.
+  # mqtt_discovery: the controller's own entities. Home Assistant already gets these through the
+  #   ESPHome integration, so "true" shows everything twice.
+  # weather_mqtt_discovery: the weather parameters and safety rules from the setup page. These are
+  #   NOT available through the ESPHome integration; set "true" to have them in Home Assistant.
+  mqtt_discovery: "clean"
+  weather_mqtt_discovery: "clean"
+
   # ASCOM Alpaca server port (Dome, ObservingConditions, SafetyMonitor and the setup page).
   # The "Weather & safety setup" link on the ESPHome web page follows it automatically.
   alpaca_port: "11111"

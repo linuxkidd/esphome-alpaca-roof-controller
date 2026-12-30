@@ -630,6 +630,10 @@ void WeatherSafety::loop() {
   }
   if (connected) {
     std::lock_guard<std::mutex> lock(this->mutex_);
+    if (reconnected) {
+      for (auto &p : this->cfg_.params)
+        p.published_avail = -1;  // the rest is republished by publish_states_(true)
+    }
     if (reconnected || this->discovery_needed_) {
       this->publish_discovery_(nullptr);
       this->discovery_needed_ = false;
@@ -792,6 +796,8 @@ static void add_availability(JsonDocument &d, const std::string &own_topic) {
 }
 
 void WeatherSafety::publish_discovery_(const WeatherConfig *previous) {
+  if (this->discovery_mode_ == DiscoveryMode::OFF)
+    return;
   auto *mqtt = mqtt::global_mqtt_client;
   std::string prefix = mqtt->get_discovery_info().prefix;
   if (prefix.empty())
@@ -804,6 +810,7 @@ void WeatherSafety::publish_discovery_(const WeatherConfig *previous) {
   auto rule_cfg_topic = [&](const std::string &id) {
     return prefix + "/binary_sensor/" + node + "_safety/" + id + "/config";
   };
+  const std::string reasons_cfg_topic = prefix + "/sensor/" + node + "_safety/reasons/config";
 
   // Remove entities that no longer exist
   if (previous != nullptr) {
@@ -821,6 +828,16 @@ void WeatherSafety::publish_discovery_(const WeatherConfig *previous) {
       if (!keep)
         mqtt->publish(rule_cfg_topic(old.id), std::string(), 0, true);
     }
+  }
+
+  if (this->discovery_mode_ == DiscoveryMode::CLEAN) {
+    // An empty retained message deletes the earlier one
+    for (const auto &p : this->cfg_.params)
+      mqtt->publish(param_cfg_topic(p.id), std::string(), 0, true);
+    for (const auto &r : this->cfg_.rules)
+      mqtt->publish(rule_cfg_topic(r.id), std::string(), 0, true);
+    mqtt->publish(reasons_cfg_topic, std::string(), 0, true);
+    return;
   }
 
   for (auto &p : this->cfg_.params) {
@@ -868,7 +885,7 @@ void WeatherSafety::publish_discovery_(const WeatherConfig *previous) {
     d["dev"] = dev.as<JsonObjectConst>();
     std::string out;
     serializeJson(d, out);
-    mqtt->publish(prefix + "/sensor/" + node + "_safety/reasons/config", out, 0, true);
+    mqtt->publish(reasons_cfg_topic, out, 0, true);
     this->published_reasons_ = "\x01";
   }
 }
