@@ -439,9 +439,16 @@ more than 2 s. Sequences still don't overlap.
 
 ```yaml
 encryption_key: "<32-byte base64 Home Assistant API key>"
-ota_password: "<OTA password>"
 alpaca_setup_password: "<password for the weather/safety setup page>"
 ```
+
+`encryption_key` protects both the Home Assistant API and over-the-air (OTA) updates; there is no
+separate OTA password. The device refuses unencrypted uploads, so keep a copy of the key: without it,
+recovery means flashing over USB.
+
+If the controller runs an older version that used `ota_password`, it can take this update over the air
+as long as it was built with ESPHome 2026.9 or newer and the same `encryption_key`. Otherwise, first
+rebuild and install that older version with a current ESPHome.
 
 The setup page uses HTTP basic authentication (any user name, this password). Alpaca device calls
 need no password.
@@ -458,8 +465,7 @@ alone when HA is unavailable.
 
 ## Building and flashing
 
-Requires **ESPHome 2026.4 or newer**, for substitutions in `!include` paths (developed and compiled
-against 2026.11).
+Requires **ESPHome 2026.9 or newer**, for OTA encryption (developed and compiled against 2026.12).
 
 ```sh
 esphome run alpaca_roof.yaml
