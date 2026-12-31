@@ -119,6 +119,7 @@ Buzzer (movement alert), WS2812 RGB LED, PCF85063 RTC (synced from Home Assistan
 | Sensor: Flap Extended Length | Estimated actuator extension, inches |
 | Sensor: Flap Closed | Estimated percent closed |
 | Binary: Safety Monitor Safe | Current safety-monitor state (ON = safe) |
+| Sensor: Safety Grace Remaining | Seconds left on the longest return-to-safe countdown now running; 0 if none. Updates every 10 s. A rule that is still unsafe has not started its countdown |
 | Binary: Flap Clearance | Roof is open far enough for the flap to move |
 | Binary: Roof Fault | Roof travel watchdog tripped, or both roof limits active |
 | Binary: Flap Fault | Any flap fault, including short-travel warnings |
@@ -368,10 +369,11 @@ page shows live values, source ages and rule states.
 ### In Home Assistant
 
 Set `weather_mqtt_discovery: "true"` in `alpaca_roof.yaml` to add the weather parameters and safety
-rules to Home Assistant. Each parameter becomes a sensor, and each rule becomes a binary sensor (*Safety: <name>*, device
-class *safety*, ON = unsafe). There is also a *Safety Unsafe Reasons* text sensor. They're created
-through MQTT discovery and attach to the controller's device; editing the list adds or removes them
-live. Sensor attributes list every source's value, age and stale state.
+rules to Home Assistant. Each parameter becomes a sensor, and each rule becomes a binary sensor
+(*Safety: <name>*, device class *safety*, ON = unsafe). There is also a *Safety Unsafe Reasons* text
+sensor; the time left on a grace period is separate, in *Safety Grace Remaining*, which is always
+available. They're created through MQTT discovery and attach to the controller's device; editing the
+list adds or removes them live. Sensor attributes list every source's value, age and stale state.
 
 > Requires Home Assistant's MQTT integration on the same broker. The separate `mqtt_discovery`
 > setting covers the controller's own entities; leave it off when using the ESPHome integration, or

@@ -93,6 +93,8 @@ class WeatherSafety {
   void loop();
 
   bool is_safe() const { return this->safe_; }
+  // Longest return-to-safe countdown currently running, 0 if none (main loop only)
+  uint32_t grace_remaining_s() const { return this->grace_remaining_s_; }
   void set_discovery_mode(DiscoveryMode mode) { this->discovery_mode_ = mode; }
 
   // ---- HTTP-task API (thread-safe) ----
@@ -137,6 +139,7 @@ class WeatherSafety {
   bool discovery_needed_{false};
   DiscoveryMode discovery_mode_{DiscoveryMode::ON};
   volatile bool safe_{false};
+  uint32_t grace_remaining_s_{0};
   std::string reasons_;
   std::string published_reasons_{"\x01"};
   std::string node_name_;
