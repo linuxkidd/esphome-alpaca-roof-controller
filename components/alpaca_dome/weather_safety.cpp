@@ -708,6 +708,7 @@ void WeatherSafety::evaluate_() {
   }
 
   bool all_safe = !this->cfg_.rules.empty();
+  uint32_t max_grace_s = 0;
   std::string reasons;
   for (auto &r : this->cfg_.rules) {
     const Param *p = r.param_index >= 0 ? &this->cfg_.params[r.param_index] : nullptr;
@@ -721,6 +722,7 @@ void WeatherSafety::evaluate_() {
       } else if (r.ever_unsafe && now - r.last_unsafe_ms < grace_ms) {
         r.state = RuleState::GRACE;
         r.grace_remaining_s = (grace_ms - (now - r.last_unsafe_ms) + 999) / 1000;
+        max_grace_s = std::max(max_grace_s, r.grace_remaining_s);
       } else {
         r.state = RuleState::SAFE;
       }
@@ -737,7 +739,7 @@ void WeatherSafety::evaluate_() {
         reasons += ", ";
       reasons += r.name;
       if (r.state == RuleState::GRACE)
-        reasons += " (grace " + std::to_string(r.grace_remaining_s) + " s)";
+        reasons += " (grace)";
       else if (r.state == RuleState::NO_DATA)
         reasons += " (no current data)";
     }
@@ -751,6 +753,7 @@ void WeatherSafety::evaluate_() {
       ESP_LOGW(TAG, "Safety monitor: UNSAFE (%s)", reasons.c_str());
   }
   this->safe_ = all_safe;
+  this->grace_remaining_s_ = max_grace_s;
   this->reasons_ = reasons;
 }
 

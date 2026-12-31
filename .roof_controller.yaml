@@ -159,6 +159,20 @@ text_sensor:
       then:
         - script.execute: process_command
 
+sensor:
+  # Longest return-to-safe countdown currently running (0 = none).
+  - platform: template
+    name: "Safety Grace Remaining"
+    id: safety_grace_remaining
+    icon: mdi:timer-sand
+    device_class: duration
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: 'return id(alpaca).grace_remaining_s();'
+    filters:
+      - delta: 0.5   # only publish changes
+
 # Enable Web server (ESPHome UI only; Alpaca runs on its own port below)
 web_server:
   port: 80

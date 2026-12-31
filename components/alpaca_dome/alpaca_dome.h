@@ -53,6 +53,8 @@ class AlpacaDome : public Component {
 
   /// Result of the runtime-configured safety rules (also the Alpaca SafetyMonitor IsSafe).
   bool is_safe() const { return this->weather_.is_safe(); }
+  /// Seconds left on the longest return-to-safe countdown currently running, 0 if none.
+  uint32_t grace_remaining_s() const { return this->weather_.grace_remaining_s(); }
 
  protected:
   // --- HTTP (runs on the httpd task, NOT the ESPHome main loop) ---
